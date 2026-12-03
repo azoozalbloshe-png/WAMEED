@@ -354,3 +354,58 @@ def test_revoke_specific_session(client, test_user, db):
 
     assert current_check.status_code == 200
     assert other_check.status_code == 401
+
+def test_logout_revokes_only_current_session(client, test_user, db):
+    """Logging out on one device must preserve other active devices."""
+
+    payload = {
+        "email": test_user.email,
+        "password": "testpass123",
+        "remember_me": True,
+    }
+
+    first_login = client.post("/api/auth/login", json=payload)
+    second_login = client.post("/api/auth/login", json=payload)
+
+    assert first_login.status_code == 200
+    assert second_login.status_code == 200
+
+    current_token = first_login.json()["access_token"]
+    other_token = second_login.json()["access_token"]
+
+    current_hash = hashlib.sha256(current_token.encode("utf-8")).hexdigest()
+    other_hash = hashlib.sha256(other_token.encode("utf-8")).hexdigest()
+
+    current_session = db.query(UserSession).filter(
+        UserSession.session_token_hash == current_hash
+    ).first()
+    other_session = db.query(UserSession).filter(
+        UserSession.session_token_hash == other_hash
+    ).first()
+
+    assert current_session is not None
+    assert other_session is not None
+
+    logout_response = client.post(
+        "/api/auth/logout",
+        headers={"Authorization": f"Bearer {current_token}"},
+    )
+    assert logout_response.status_code == 204
+
+    db.refresh(current_session)
+    db.refresh(other_session)
+
+    assert current_session.revoked_at is not None
+    assert other_session.revoked_at is None
+
+    current_check = client.get(
+        "/api/auth/me",
+        headers={"Authorization": f"Bearer {current_token}"},
+    )
+    other_check = client.get(
+        "/api/auth/me",
+        headers={"Authorization": f"Bearer {other_token}"},
+    )
+
+    assert current_check.status_code == 401
+    assert other_check.status_code == 200

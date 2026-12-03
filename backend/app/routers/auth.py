@@ -300,9 +300,34 @@ async def revoke_other_sessions(
     }
 
 @auth_bp.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
-async def logout(current_user=Depends(get_current_user), db=Depends(get_db)):
-    """Revoke all previously issued tokens for this account."""
-    current_user.token_version = (current_user.token_version or 0) + 1
+async def logout(
+    request: Request,
+    current_user=Depends(get_current_user),
+    db=Depends(get_db),
+):
+    """Revoke only the current device session."""
+
+    token = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+    session = (
+        db.query(UserSession)
+        .filter(
+            UserSession.user_id == current_user.id,
+            UserSession.session_token_hash == token_hash,
+            UserSession.revoked_at.is_(None),
+        )
+        .first()
+    )
+
+    if session is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session is no longer active. Sign in again.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    session.revoked_at = datetime.utcnow()
     db.commit()
     return None
 
