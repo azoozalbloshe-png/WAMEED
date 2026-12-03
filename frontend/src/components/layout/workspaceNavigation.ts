@@ -1,7 +1,9 @@
 
 import {
+  Activity,
   BarChart3,
   Building2,
+  DoorOpen,
   CreditCard,
   FileText,
   Home,
@@ -29,18 +31,26 @@ export const workspaceGroups = [
     tabs: [
       {
         path: "/properties",
-        label: "Properties & units",
+        label: "Properties",
         icon: Building2,
         resource: "properties",
       },
+    ],
+    matches: ["/properties"],
+  },
+  {
+    id: "units",
+    label: "Units",
+    icon: DoorOpen,
+    tabs: [
       {
-        path: "/maintenance",
-        label: "Maintenance",
-        icon: Wrench,
-        resource: "expenses",
+        path: "/units",
+        label: "Units",
+        icon: DoorOpen,
+        resource: "properties",
       },
     ],
-    matches: ["/properties", "/units", "/maintenance"],
+    matches: ["/units"],
   },
   {
     id: "leasing",
@@ -48,14 +58,8 @@ export const workspaceGroups = [
     icon: FileText,
     tabs: [
       { path: "/tenants", label: "Tenants", icon: Users, resource: "tenants" },
-      {
-        path: "/contracts",
-        label: "Contracts",
-        icon: FileText,
-        resource: "contracts",
-      },
     ],
-    matches: ["/tenants", "/contracts"],
+    matches: ["/tenants"],
   },
   {
     id: "finance",
@@ -68,14 +72,50 @@ export const workspaceGroups = [
         icon: CreditCard,
         resource: "payments",
       },
+    ],
+    matches: ["/payments"],
+  },
+  {
+    id: "contracts",
+    label: "Contracts",
+    icon: FileText,
+    tabs: [
+      {
+        path: "/contracts",
+        label: "Contracts",
+        icon: FileText,
+        resource: "contracts",
+      },
+    ],
+    matches: ["/contracts"],
+  },
+  {
+    id: "maintenance",
+    label: "Maintenance",
+    icon: Wrench,
+    tabs: [
+      {
+        path: "/maintenance",
+        label: "Maintenance",
+        icon: Wrench,
+        resource: "maintenance",
+      },
+    ],
+    matches: ["/maintenance"],
+  },
+  {
+    id: "meters",
+    label: "Meters",
+    icon: Zap,
+    tabs: [
       {
         path: "/calculation",
-        label: "Meter readings",
+        label: "Meters",
         icon: Zap,
         resource: "meters",
       },
     ],
-    matches: ["/payments", "/calculation"],
+    matches: ["/calculation"],
   },
   {
     id: "reports",
@@ -88,6 +128,12 @@ export const workspaceGroups = [
         icon: BarChart3,
         resource: "dashboard",
       },
+      {
+        path: "/reports/activity",
+        label: "Activity log",
+        icon: Activity,
+        resource: "dashboard",
+      },
     ],
     matches: ["/reports"],
   },
@@ -96,13 +142,25 @@ export const workspaceGroups = [
 export const matchesPath = (pathname: string, prefix: string) =>
   pathname === prefix || pathname.startsWith(prefix + "/");
 
-export function visibleGroups(can: CanRead) {  return workspaceGroups
+export function visibleGroups(can: CanRead) {
+  return workspaceGroups
     .map((group) => ({
       ...group,
       tabs: group.tabs.filter((tab) =>
-        tab.path === "/payments"
-          ? can("payments") || can("expenses")
-          : can(tab.resource),
+        tab.path === "/reports/activity"
+          ? [
+              "properties",
+              "units",
+              "tenants",
+              "contracts",
+              "payments",
+              "expenses",
+              "maintenance",
+              "meters",
+            ].some((resource) => can(resource))
+          : tab.path === "/payments"
+            ? can("payments") || can("expenses")
+            : can(tab.resource),
       ),
     }))
     .filter((group) => group.tabs.length > 0);

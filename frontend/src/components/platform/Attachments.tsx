@@ -56,10 +56,7 @@ export default function Attachments({
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   const { can } = usePermissions();
-  const writable = can(
-    resource === "properties" ? "properties" : "expenses",
-    "update",
-  );
+  const writable = can(resource, "update");
   const load = () =>
     api
       .get<FileItem[]>(`${base}/files/${resource}/${id}/list`)

@@ -15,7 +15,7 @@ export function SettingsPage() {
   return (
     <section
       dir={direction()}
-      className="quiet-workspace mx-auto max-w-7xl space-y-5"
+      className="quiet-workspace settings-workspace mx-auto max-w-7xl space-y-5"
     >
       <PageHead
         icon={PageTitleIcon}
@@ -32,7 +32,7 @@ export function SettingsPage() {
         <p className="mt-1 text-sm">
           {tr("Email:")} {user?.email || tr("Not available")}
         </p>
-        <p className="mt-3 text-xs text-gray-500">
+        <p className="muted mt-3 text-xs">
           {" "}
           {tr("This page does not change user roles or permissions.")}{" "}
         </p>

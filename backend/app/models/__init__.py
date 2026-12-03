@@ -1,4 +1,4 @@
-from app.models.user import User
+from app.models.user import User, UserSession
 from app.models.user import CustomerAccount, AuditLog
 from app.models.real_estate import (
     Contract,
@@ -14,6 +14,7 @@ from app.models.real_estate import (
 
 __all__ = [
     "User",
+    "UserSession",
     "CustomerAccount",
     "AuditLog",
     "Contract",

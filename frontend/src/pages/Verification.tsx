@@ -96,7 +96,7 @@ export default function Verification() {
     }
   }
   return (
-    <article className="space-y-4 rounded-2xl bg-white p-6 text-slate-900">
+    <article className="verification-card space-y-4 rounded-2xl border p-6">
       <h2 className="font-bold">{tr("Email & phone verification")}</h2>
       {message && <p role="status">{tr(message)}</p>}
       {state && (
@@ -117,7 +117,7 @@ export default function Verification() {
             {tr("Send verification email")}{" "}
           </button>
           {!state.email_available && (
-            <p className="text-sm text-amber-800">
+            <p className="verification-warning text-sm text-amber-800">
               {" "}
               {tr("Email delivery has not been configured")}{" "}
             </p>
@@ -139,7 +139,7 @@ export default function Verification() {
             <input
               aria-label={tr("Phone number including country code")}
               dir="ltr"
-              className="rounded-xl border p-3"
+              className="verification-field rounded-xl border p-3"
               placeholder="+9665xxxxxxxx"
               pattern="\+[1-9][0-9]{7,14}"
               required
@@ -165,7 +165,7 @@ export default function Verification() {
           >
             <input
               aria-label={tr("Phone verification code")}
-              className="rounded-xl border p-3"
+              className="verification-field rounded-xl border p-3"
               placeholder={tr("Verification code")}
               inputMode="numeric"
               pattern="[0-9]{4,10}"
@@ -182,7 +182,7 @@ export default function Verification() {
             </button>
           </form>
           {!state.phone_available && (
-            <p className="text-sm text-amber-800">
+            <p className="verification-warning text-sm text-amber-800">
               {" "}
               {tr("Messaging has not been configured")}{" "}
             </p>

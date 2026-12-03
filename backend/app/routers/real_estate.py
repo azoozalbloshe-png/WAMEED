@@ -3,7 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.models.user import User
+from app.models.user import User, AuditLog
 from app.routers.auth import get_current_active_user
 from app.schemas.real_estate import (
     PropertyCreate,
@@ -20,7 +20,13 @@ from app.models.real_estate import Tenant, Meter, Contract, ContractStatus, Prop
 from app.models.operations import Unit
 from app.services.financials import contract_live, today, local_day, month_add
 from app.permissions import ensure, allowed
-from app.schemas.real_estate import ContractCreate, RentPaymentCreate, PropertyExpenseCreate
+from app.schemas.real_estate import (
+    ContractCreate,
+    RentPaymentCreate,
+    RentPaymentUpdate,
+    PropertyExpenseCreate,
+    PropertyExpenseUpdate,
+)
 from datetime import datetime
 from sqlalchemy.exc import IntegrityError
 
@@ -37,7 +43,20 @@ def account_query(db: Session, model, user: User):
 
 
 def account_service(db: Session, user: User):
-    return RealEstateService(db, user.customer_account_id if user.customer_account_id is not None else -1)
+    return RealEstateService(
+        db,
+        user.customer_account_id if user.customer_account_id is not None else -1,
+        user.id,
+    )
+
+def record_activity(db: Session, user: User, action: str, kind: str, record_id: int):
+    db.add(AuditLog(
+        actor_user_id=user.id,
+        customer_account_id=user.customer_account_id,
+        action=action,
+        target_type=kind,
+        target_id=str(record_id),
+    ))
 
 # =============================== Property Endpoints ===============================
 
@@ -102,9 +121,11 @@ def create_tenant(data: TenantCreate, db: Session = Depends(get_db), current_use
             raise HTTPException(status_code=409, detail='This email is already registered to another tenant.')
         if data.national_id and account_query(db, Tenant, current_user).filter(Tenant.national_id == data.national_id).first():
             raise HTTPException(status_code=409, detail='This ID number is already registered to another tenant.')
-        if data.contract_end_date <= data.contract_start_date:
+        if (data.contract_start_date is None) != (data.contract_end_date is None):
+            raise HTTPException(status_code=400, detail='Provide both contract dates or leave both empty.')
+        if data.contract_start_date and data.contract_end_date and data.contract_end_date <= data.contract_start_date:
             raise HTTPException(status_code=400, detail='The contract end date must be after its start date.')
-        if not account_query(db, Property, current_user).filter(Property.id == data.property_id, Property.archived_at.is_(None)).first():
+        if data.property_id is not None and not account_query(db, Property, current_user).filter(Property.id == data.property_id, Property.archived_at.is_(None)).first():
             raise HTTPException(status_code=400, detail='Select a property in your account.')
         return account_service(db, current_user).create_tenant(data)
     except HTTPException:
@@ -126,8 +147,6 @@ def create_contract(data: ContractCreate, db: Session = Depends(get_db), current
     prop = account_query(db, Property, current_user).filter(Property.id == data.property_id, Property.archived_at.is_(None)).first()
     if not tenant or not prop:
         raise HTTPException(status_code=400, detail='Select a registered tenant and property.')
-    if tenant.property_id != prop.id:
-        raise HTTPException(status_code=400, detail="The property does not match this tenant's registered property.")
     if data.end_date <= data.start_date:
         raise HTTPException(status_code=400, detail='The contract end date must be after its start date.')
     duplicate = account_query(db, Contract, current_user).filter(
@@ -147,6 +166,8 @@ def create_contract(data: ContractCreate, db: Session = Depends(get_db), current
     contract = Contract(**data.model_dump(), customer_account_id=current_user.customer_account_id)
     db.add(contract)
     try:
+        db.flush()
+        record_activity(db, current_user, 'contract.create', 'contracts', contract.id)
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -171,12 +192,68 @@ def create_rent_payment(data: RentPaymentCreate, db: Session = Depends(get_db), 
     payment = RentPayment(**data.model_dump(), customer_account_id=current_user.customer_account_id)
     db.add(payment)
     try:
+        db.flush()
+        record_activity(db, current_user, 'payment.create', 'payments', payment.id)
         db.commit()
     except IntegrityError:
         db.rollback()
         raise HTTPException(status_code=409, detail='This transaction reference is already registered.')
     db.refresh(payment)
     return {"id": payment.id, "contract_id": payment.contract_id, "tenant_name": contract.tenant.name if contract.tenant else "", "property_name": contract.property.name if contract.property else "", "amount": payment.amount, "paid_at": payment.paid_at, "method": payment.method, "transaction_code": payment.transaction_code, "notes": payment.notes}
+
+
+@router.put("/payments/{payment_id}")
+def update_rent_payment(
+    payment_id: int,
+    data: RentPaymentUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+):
+    ensure(db, current_user, "payments", "update")
+
+    payment = account_query(db, RentPayment, current_user).filter(
+        RentPayment.id == payment_id
+    ).first()
+    if not payment:
+        raise HTTPException(status_code=404, detail="Payment not found.")
+
+    if data.transaction_code:
+        duplicate = account_query(db, RentPayment, current_user).filter(
+            RentPayment.transaction_code == data.transaction_code,
+            RentPayment.id != payment_id,
+        ).first()
+        if duplicate:
+            raise HTTPException(
+                status_code=409,
+                detail="This transaction reference is already registered.",
+            )
+
+    for key, value in data.model_dump().items():
+        setattr(payment, key, value)
+
+    record_activity(db, current_user, 'payment.update', 'payments', payment.id)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="This transaction reference is already registered.",
+        )
+
+    db.refresh(payment)
+    contract = payment.contract
+    return {
+        "id": payment.id,
+        "contract_id": payment.contract_id,
+        "tenant_name": contract.tenant.name if contract and contract.tenant else "",
+        "property_name": contract.property.name if contract and contract.property else "",
+        "amount": payment.amount,
+        "paid_at": payment.paid_at,
+        "method": payment.method,
+        "transaction_code": payment.transaction_code,
+        "notes": payment.notes,
+    }
 
 
 @router.get("/expenses")
@@ -198,12 +275,88 @@ def create_property_expense(data: PropertyExpenseCreate, db: Session = Depends(g
     expense = PropertyExpense(**data.model_dump(), customer_account_id=current_user.customer_account_id)
     db.add(expense)
     try:
+        db.flush()
+        record_activity(db, current_user, 'expense.create', 'expenses', expense.id)
         db.commit()
     except IntegrityError:
         db.rollback()
         raise HTTPException(status_code=409, detail='This invoice number is already registered.')
     db.refresh(expense)
     return {"id": expense.id, "property_id": expense.property_id, "property_name": expense.property.name, "amount": expense.amount, "category": expense.category, "spent_at": expense.spent_at, "description": expense.description, "invoice_reference": expense.invoice_reference}
+
+
+@router.put("/expenses/{expense_id}")
+def update_property_expense(
+    expense_id: int,
+    data: PropertyExpenseUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user),
+):
+    ensure(db, current_user, "expenses", "update")
+
+    expense = account_query(db, PropertyExpense, current_user).filter(
+        PropertyExpense.id == expense_id
+    ).first()
+    if not expense:
+        raise HTTPException(status_code=404, detail="Expense not found.")
+
+    prop = account_query(db, Property, current_user).filter(
+        Property.id == data.property_id,
+        Property.archived_at.is_(None),
+    ).first()
+    if not prop:
+        raise HTTPException(
+            status_code=400,
+            detail="Select a registered property.",
+        )
+
+    if data.unit_id:
+        unit = account_query(db, Unit, current_user).filter(
+            Unit.id == data.unit_id,
+            Unit.archived_at.is_(None),
+        ).first()
+        if not unit or unit.property_id != data.property_id:
+            raise HTTPException(
+                status_code=422,
+                detail="This unit does not belong to the selected property.",
+            )
+
+    if data.invoice_reference:
+        duplicate = account_query(db, PropertyExpense, current_user).filter(
+            PropertyExpense.invoice_reference == data.invoice_reference,
+            PropertyExpense.id != expense_id,
+        ).first()
+        if duplicate:
+            raise HTTPException(
+                status_code=409,
+                detail="This invoice number is already registered.",
+            )
+
+    for key, value in data.model_dump().items():
+        setattr(expense, key, value)
+
+    record_activity(db, current_user, 'expense.update', 'expenses', expense.id)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="This invoice number is already registered.",
+        )
+
+    db.refresh(expense)
+    return {
+        "id": expense.id,
+        "property_id": expense.property_id,
+        "unit_id": expense.unit_id,
+        "property_name": expense.property.name if expense.property else "",
+        "amount": expense.amount,
+        "category": expense.category,
+        "spent_at": expense.spent_at,
+        "description": expense.description,
+        "invoice_reference": expense.invoice_reference,
+    }
 
 
 @router.get("/meters", response_model=List[MeterResponse])
@@ -274,4 +427,26 @@ def dashboard_summary(db: Session = Depends(get_db), current_user: User = Depend
     expenses_this_month = [e for e in expenses.all() if today().replace(day=1) <= local_day(e.spent_at) <= today()]
     if not all(allowed(db,current_user,r) for r in ("properties","tenants","contracts","meters","payments","expenses")):
         raise HTTPException(403,'You do not have permission to view the full dashboard. Use your permitted sections.')
-    return {"properties": len(properties), "tenants": len(tenants), "contracts": len(contracts), "active_contracts": len(active), "monthly_rent_due": sum(c.monthly_rent or 0 for c in active), "units": sum(p.total_units or 0 for p in properties), "occupied_units": len({c.unit_id for c in active if c.unit_id in unit_ids}), "meters": len(meters), "upcoming_contracts": [{"id": c.id, "tenant": c.tenant.name if c.tenant else "", "property": c.property.name if c.property else "", "end_date": c.end_date} for c in upcoming], "collections_recorded": payments.first() is not None, "expenses_recorded": expenses.first() is not None, "collected_this_month": sum(p.amount or 0 for p in payments_this_month), "expenses_this_month": sum(e.amount or 0 for e in expenses_this_month)}
+    occupied_units = len({c.unit_id for c in active if c.unit_id in unit_ids})
+    maintenance_units = sum(1 for unit in units if unit.id in unit_ids and unit.status == "maintenance")
+    vacant_units = max(0, len(unit_ids) - occupied_units - maintenance_units)
+    apartment_properties = sum(1 for prop in properties if getattr(prop.property_type, "value", prop.property_type) == "apartment")
+
+    return {
+        "properties": len(properties),
+        "apartment_properties": apartment_properties,
+        "tenants": len(tenants),
+        "contracts": len(contracts),
+        "active_contracts": len(active),
+        "monthly_rent_due": sum(c.monthly_rent or 0 for c in active),
+        "units": len(unit_ids),
+        "occupied_units": occupied_units,
+        "vacant_units": vacant_units,
+        "maintenance_units": maintenance_units,
+        "meters": len(meters),
+        "upcoming_contracts": [{"id": c.id, "tenant": c.tenant.name if c.tenant else "", "property": c.property.name if c.property else "", "end_date": c.end_date} for c in upcoming],
+        "collections_recorded": payments.first() is not None,
+        "expenses_recorded": expenses.first() is not None,
+        "collected_this_month": sum(p.amount or 0 for p in payments_this_month),
+        "expenses_this_month": sum(e.amount or 0 for e in expenses_this_month),
+    }

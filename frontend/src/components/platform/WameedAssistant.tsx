@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   MessageCircle,
+  MessageSquare,
   X,
   Send,
   Loader2,
@@ -190,7 +191,7 @@ function AssistantSession() {
         aria-expanded={open}
         onClick={() => setOpen(true)}
       >
-        <MessageCircle size={22} strokeWidth={1.8} aria-hidden="true" />
+        <MessageSquare size={22} strokeWidth={1.6} aria-hidden="true" />
       </button>
       {open && (
         <>

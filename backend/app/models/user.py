@@ -1,6 +1,6 @@
 import secrets
 from datetime import datetime
-from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, JSON
+from sqlalchemy import Column, Integer, String, Boolean, DateTime, ForeignKey, JSON, UniqueConstraint
 from sqlalchemy.sql import func
 from app.database import Base
 
@@ -25,7 +25,27 @@ class User(Base):
     last_login_at = Column(DateTime(timezone=True), nullable=True)
     failed_login_attempts = Column(Integer, nullable=False, default=0)
     locked_until = Column(DateTime(timezone=True), nullable=True)
-    token_version = Column(Integer, nullable=False, default=lambda: secrets.randbelow(2**30) + 1)
+    token_version = Column(Integer, nullable=False, default=0, server_default="0")
+class UserSession(Base):
+    __tablename__ = "user_sessions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+
+    session_token_hash = Column(String(64), unique=True, nullable=False, index=True)
+    device_name = Column(String(150), nullable=True)
+    browser = Column(String(100), nullable=True)
+    ip_address = Column(String(45), nullable=True)
+
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    last_seen_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False, index=True)
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
 
 
 class CustomerAccount(Base):
@@ -101,3 +121,16 @@ class RecoveryRequest(Base):
     expires_at = Column(DateTime, nullable=False)
     used_at = Column(DateTime, nullable=True)
     attempts = Column(Integer, nullable=False, default=0)
+
+
+
+class AlertReadState(Base):
+    __tablename__ = "alert_read_states"
+    __table_args__ = (
+        UniqueConstraint("user_id", "alert_id", name="uq_alert_read_user_alert"),
+    )
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    alert_id = Column(String(300), nullable=False)
+    read_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)

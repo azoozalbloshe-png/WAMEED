@@ -54,6 +54,10 @@ def migrate_additive_schema():
     from app.database import Base
     Base.metadata.create_all(bind=engine)
 
+    # Allow standalone tenants while preserving existing tenant and contract data.
+    from app.tenant_schema import migrate_tenant_standalone_schema
+    migrate_tenant_standalone_schema(engine)
+
     inspector = inspect(engine)
     additions = {
         "users": {
@@ -85,6 +89,19 @@ def migrate_additive_schema():
         for table, suffix in (("contracts", "unit_id, start_date, end_date"), ("rent_payments", "paid_at"), ("property_expenses", "spent_at")):
             if table in inspector.get_table_names():
                 conn.execute(text(f'CREATE INDEX IF NOT EXISTS "idx_{table}_account_dates" ON "{table}" (customer_account_id, {suffix})'))
+
+        # Indexes for large property portfolios and paginated unit browsing.
+        if "properties" in inspector.get_table_names():
+            conn.execute(text(
+                'CREATE INDEX IF NOT EXISTS "idx_properties_account_archive" '
+                'ON "properties" (customer_account_id, archived_at)'
+            ))
+
+        if "property_units" in inspector.get_table_names():
+            conn.execute(text(
+                'CREATE INDEX IF NOT EXISTS "idx_property_units_account_archive_property" '
+                'ON "property_units" (customer_account_id, archived_at, property_id)'
+            ))
         if "users" not in inspector.get_table_names():
             return
 

@@ -98,9 +98,9 @@ class TenantBase(RealEstateModel):
     phone: Optional[str] = Field(None, max_length=20)
     email: Optional[EmailStr] = None
     national_id: Optional[str] = Field(None, max_length=50)
-    property_id: int = Field(..., gt=0)
-    contract_start_date: datetime
-    contract_end_date: datetime
+    property_id: Optional[int] = Field(None, gt=0)
+    contract_start_date: Optional[datetime] = None
+    contract_end_date: Optional[datetime] = None
     monthly_rent: float = Field(default=0.0, ge=0)
     deposit_amount: float = Field(default=0.0, ge=0)
 
@@ -155,6 +155,26 @@ class RentPaymentCreate(RealEstateModel):
 
 
 class PropertyExpenseCreate(RealEstateModel):
+    model_config = ConfigDict(allow_inf_nan=False, str_strip_whitespace=True)
+    unit_id: Optional[int] = Field(None, gt=0)
+    property_id: int = Field(..., gt=0)
+    amount: float = Field(..., gt=0)
+    category: str = Field(..., min_length=1, max_length=80)
+    spent_at: datetime
+    description: Optional[str] = Field(None, max_length=5000)
+    invoice_reference: Optional[str] = Field(None, max_length=100)
+
+
+class RentPaymentUpdate(RealEstateModel):
+    model_config = ConfigDict(allow_inf_nan=False, str_strip_whitespace=True)
+    amount: float = Field(..., gt=0)
+    paid_at: datetime
+    method: Optional[str] = Field(None, max_length=40)
+    transaction_code: Optional[str] = Field(None, max_length=100)
+    notes: Optional[str] = Field(None, max_length=5000)
+
+
+class PropertyExpenseUpdate(RealEstateModel):
     model_config = ConfigDict(allow_inf_nan=False, str_strip_whitespace=True)
     unit_id: Optional[int] = Field(None, gt=0)
     property_id: int = Field(..., gt=0)

@@ -60,10 +60,21 @@ export default function MeterCalculation() {
   const [saving, setSaving] = useState(false);
   const [creatingMeter, setCreatingMeter] = useState(false);
   const [showAddMeter, setShowAddMeter] = useState(false);
+  const [meterWizardStep, setMeterWizardStep] = useState(1);
   const [meterError, setMeterError] = useState("");
   const [historyError, setHistoryError] = useState("");
   const [historyBusy, setHistoryBusy] = useState(false);
   const [revision, setRevision] = useState(0);
+
+  function resetNewMeter() {
+    setNewMeter({
+      property_id: properties.length ? String(properties[0].id) : "",
+      meter_type: "electricity",
+      meter_number: "",
+    });
+    setMeterError("");
+    setMeterWizardStep(1);
+  }
   useEffect(() => {
     let live = true;
     setBusy(true);
@@ -130,7 +141,32 @@ export default function MeterCalculation() {
     if (requested && meters.some((item) => String(item.id) === requested))
       setMeterId(requested);
   }, [params, meters]);
+  const propertyFilter = params.get("property_id") || "";
+  const visibleMeters = meters.filter(
+    (item) =>
+      !propertyFilter || String(item.property_id) === propertyFilter,
+  );
   const meter = meters.find((item) => item.id === Number(meterId));
+
+  useEffect(() => {
+    if (!visibleMeters.length) {
+      if (meterId) setMeterId("");
+      if (params.has("meter")) {
+        const next = new URLSearchParams(params);
+        next.delete("meter");
+        setParams(next, { replace: true });
+      }
+      return;
+    }
+
+    if (!visibleMeters.some((item) => String(item.id) === meterId)) {
+      const nextId = String(visibleMeters[0].id);
+      setMeterId(nextId);
+      const next = new URLSearchParams(params);
+      next.set("meter", nextId);
+      setParams(next, { replace: true });
+    }
+  }, [propertyFilter, meters, meterId]);
   async function addMeter(e: FormEvent) {
     e.preventDefault();
     setMeterError("");
@@ -147,8 +183,10 @@ export default function MeterCalculation() {
       });
       setMeters((items) => [...items, created]);
       setMeterId(String(created.id));
-      setParams({ meter: String(created.id) });
-      setNewMeter((v) => ({ ...v, meter_number: "" }));
+      const next = new URLSearchParams(params);
+      next.set("meter", String(created.id));
+      setParams(next, { replace: true });
+      resetNewMeter();
       setShowAddMeter(false);
     } catch (e: any) {
       setMeterError(errorText(e));
@@ -214,16 +252,10 @@ export default function MeterCalculation() {
     Number(current) >= meter.current_reading
       ? Number(current) - meter.current_reading
       : null;
-  const MeterIcon =
-    meter?.meter_type === "water"
-      ? Droplets
-      : meter?.meter_type === "gas"
-        ? Flame
-        : Zap;
   return (
     <section
       dir={direction()}
-      className="quiet-workspace mx-auto max-w-7xl space-y-6"
+      className="quiet-workspace meter-workspace mx-auto max-w-7xl space-y-6"
     >
       <PageHead
         icon={PageTitleIcon}
@@ -235,13 +267,17 @@ export default function MeterCalculation() {
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
-            className="btn"
+            className="btn btn-add meter-refresh-icon-button"
             onClick={() => setRevision((v) => v + 1)}
             disabled={busy || saving || creatingMeter}
             aria-label={tr("Refresh data")}
             title={tr("Refresh data")}
           >
-            <RefreshCw size={17} className={busy ? "animate-spin" : ""} />
+            <RefreshCw
+              size={18}
+              className={busy ? "animate-spin" : ""}
+              aria-hidden="true"
+            />
           </button>
           {can("meters", "create") && (
             <AddButton
@@ -249,7 +285,7 @@ export default function MeterCalculation() {
 
               disabled={busy || saving}
               onClick={() => {
-                setMeterError("");
+                resetNewMeter();
                 setShowAddMeter(true);
               }}
             >
@@ -261,7 +297,7 @@ export default function MeterCalculation() {
       {error && <Notice message={error} error />}
       {busy ? (
         <Loading />
-      ) : meters.length === 0 ? (
+      ) : visibleMeters.length === 0 ? (
         <Empty>
           {tr(
             "No meters registered. Register your property's actual meter to start saving readings.",
@@ -269,57 +305,91 @@ export default function MeterCalculation() {
         </Empty>
       ) : (
         <>
-          <section
-            className="panel flex flex-wrap items-center justify-between gap-5 p-5 sm:p-6"
-            aria-label={tr("Selected meter")}
-          >
-            <div className="flex min-w-0 items-center gap-3">
-              <span className="dashboard-icon rounded-2xl p-3">
-                <MeterIcon size={24} />
-              </span>
-              <div className="min-w-0">
-                <p className="muted text-xs">{tr("Selected meter")}</p>
-                <h2 className="mt-1 break-words text-lg font-black">
-                  {meter?.meter_number}
-                </h2>
+          <section className="meter-selector-section" aria-label={tr("Select meter")}>
+            <div className="meter-selector-heading">
+              <div>
+                <h2 className="font-black">{tr("Your meters")}</h2>
                 <p className="muted mt-1 text-sm">
-                  {tr(typeLabels[meter?.meter_type || ""] || "Meter")} ·{" "}
-                  {meter?.property?.name ||
-                    properties.find((p) => p.id === meter?.property_id)?.name ||
-                    tr("Property")}
+                  {tr("Select a meter to view its readings and bills.")}
+                </p>
+              </div>
+              <span className="meter-selector-count">
+                {number(visibleMeters.length)}
+              </span>
+            </div>
+
+            <div className="meter-selector-grid">
+              {visibleMeters.map((item) => {
+                const selected = String(item.id) === meterId;
+                const ItemIcon =
+                  item.meter_type === "water"
+                    ? Droplets
+                    : item.meter_type === "gas"
+                      ? Flame
+                      : Zap;
+                const propertyName =
+                  item.property?.name ||
+                  properties.find((p) => p.id === item.property_id)?.name ||
+                  tr("Property");
+
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`meter-selector-item${selected ? " is-selected" : ""}`}
+                    aria-pressed={selected}
+                    disabled={saving}
+                    onClick={() => {
+                      setMeterId(String(item.id));
+                      const next = new URLSearchParams(params);
+                      next.set("meter", String(item.id));
+                      setParams(next, { replace: true });
+                      setError("");
+                    }}
+                  >
+                    <span className="meter-selector-icon">
+                      <ItemIcon size={21} aria-hidden="true" />
+                    </span>
+                    <span className="meter-selector-content">
+                      <span className="meter-selector-type">
+                        {tr(typeLabels[item.meter_type] || "Meter")}
+                      </span>
+                      <strong className="meter-selector-number">
+                        {item.meter_number}
+                      </strong>
+                      <span className="meter-selector-property">
+                        {propertyName}
+                      </span>
+                      <span className="meter-selector-reading">
+                        {tr("Current reading")}:{" "}
+                        <b>{number(item.current_reading)}</b>
+                      </span>
+                    </span>
+                    {selected && (
+                      <span className="meter-selector-check" aria-hidden="true">
+                        <CheckCircle2 size={19} />
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+          <section className="meter-summary-section">
+            <div className="meter-summary-heading">
+              <div>
+                <h2 className="font-black">{tr("Meter summary")}</h2>
+                <p className="muted mt-1 text-xs">
+                  {tr("Overview of the selected meter")}
                 </p>
               </div>
             </div>
-            <label className="w-full text-sm font-bold sm:w-80">
-              {tr("Switch meter")}
-              <select
-                className="field"
-                value={meterId}
-                disabled={saving}
-                onChange={(e) => {
-                  setMeterId(e.target.value);
-                  setParams({ meter: e.target.value });
-                  setError("");
-                }}
-              >
-                {meters.map((m) => (
-                  <option value={m.id} key={m.id}>
-                    {m.meter_number} ·{" "}
-                    {tr(typeLabels[m.meter_type] || m.meter_type)} ·{" "}
-                    {m.property?.name ||
-                      properties.find((p) => p.id === m.property_id)?.name ||
-                      m.property_id}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </section>
-          <QuietSection title={tr("Meter summary")}>
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+            <div className="meter-summary-grid">
               {[
                 {
                   label: "Previous recorded reading:",
                   value: meter ? number(meter.current_reading) : "—",
+                  icon: Gauge,
                 },
                 {
                   label: "Latest saved bill",
@@ -328,6 +398,7 @@ export default function MeterCalculation() {
                     : latest
                       ? money(latest.total_cost)
                       : "—",
+                  icon: History,
                 },
                 {
                   label: "Last reading date",
@@ -336,25 +407,48 @@ export default function MeterCalculation() {
                     : latest
                       ? day(latest.reading_date)
                       : "—",
+                  icon: CheckCircle2,
                 },
-              ].map((item, index) => (
-                <article
-                  className={`panel p-4 sm:p-5 ${index === 0 ? "col-span-2 sm:col-span-1" : ""}`}
-                  key={item.label}
-                >
-                  <p className="muted text-xs font-medium">{tr(item.label)}</p>
-                  <p className="mt-2 break-words text-xl font-black tabular-nums">
-                    {item.value}
-                  </p>
-                </article>
-              ))}
+              ].map((item) => {
+                const ItemIcon = item.icon;
+                return (
+                  <article className="meter-summary-card" key={item.label}>
+                    <span className="meter-summary-icon" aria-hidden="true">
+                      <ItemIcon size={18} />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="muted text-xs font-medium">
+                        {tr(item.label)}
+                      </p>
+                      <p className="meter-summary-value">
+                        {item.value}
+                      </p>
+                    </div>
+                  </article>
+                );
+              })}
             </div>
-          </QuietSection>
+          </section>
           <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,0.85fr)_minmax(0,1.4fr)]">
             <section className="panel overflow-hidden">
-              <div className="flex items-center gap-3 border-b border-[var(--wameed-border)] p-5">
-                <Gauge size={20} className="dashboard-link" />
-                <h2 className="font-black">{tr("New reading")}</h2>
+              <div className="meter-form-heading">
+                <div className="flex min-w-0 items-center gap-3">
+                  <span className="meter-form-heading-icon">
+                    <Gauge size={20} aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0">
+                    <h2 className="font-black">{tr("New reading")}</h2>
+                    <p className="muted mt-1 text-xs">
+                      {tr("Enter the latest value shown on the meter.")}
+                    </p>
+                  </div>
+                </div>
+                <div className="meter-previous-reading">
+                  <span className="muted">{tr("Previous")}</span>
+                  <strong>
+                    {meter ? number(meter.current_reading) : "—"}
+                  </strong>
+                </div>
               </div>
               <form onSubmit={calculate} className="space-y-5 p-5 sm:p-6">
                 <label className="block text-sm font-bold">
@@ -442,7 +536,7 @@ export default function MeterCalculation() {
               {result && (
                 <div
                   role="status"
-                  className="rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-4"
+                  className="rounded-xl border border-[var(--wameed-border)] bg-[var(--brand-soft)] p-4"
                 >
                   <p className="mb-4 flex items-center gap-2 text-sm font-bold dashboard-link">
                     <CheckCircle2 size={18} />
@@ -567,67 +661,193 @@ export default function MeterCalculation() {
         <Modal
           title={tr("Add meter")}
           onClose={() => {
-            if (!creatingMeter) setShowAddMeter(false);
+            if (!creatingMeter) {
+              resetNewMeter();
+              setShowAddMeter(false);
+            }
           }}
         >
-          <form onSubmit={addMeter} className="space-y-5">
+          <form
+            onSubmit={(e) => {
+              if (meterWizardStep < 3) {
+                e.preventDefault();
+                const form = e.currentTarget;
+                if (!form.checkValidity()) {
+                  form.reportValidity();
+                  return;
+                }
+                setMeterWizardStep((step) => Math.min(3, step + 1));
+                return;
+              }
+              void addMeter(e);
+            }}
+            className="space-y-5"
+          >
             <p className="muted text-sm leading-7">
               {tr(
                 "Link the meter to a property to keep its readings and bills together.",
               )}
             </p>
-            {meterError && <Notice message={meterError} error />}
-            <label className="block text-sm font-bold">
-              {tr("Property")}
-              <select
-                required
-                className="field"
-                value={newMeter.property_id}
-                disabled={creatingMeter}
-                onChange={(e) =>
-                  setNewMeter({ ...newMeter, property_id: e.target.value })
-                }
-              >
-                <option value="">{tr("Select property")}</option>
-                {properties.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
+
+            <div className="space-y-3">
+              <div className="grid grid-cols-3 gap-2">
+                {[
+                  { step: 1, label: "Property" },
+                  { step: 2, label: "Meter details" },
+                  { step: 3, label: "Review" },
+                ].map(({ step, label }) => (
+                  <div key={step} className="min-w-0 text-center">
+                    <div
+                      className="mx-auto flex h-8 w-8 items-center justify-center rounded-full border text-xs font-bold transition-all"
+                      style={{
+                        background:
+                          meterWizardStep >= step
+                            ? "var(--brand-primary)"
+                            : "transparent",
+                        color:
+                          meterWizardStep >= step
+                            ? "var(--brand-on-dark)"
+                            : "var(--brand-muted)",
+                        borderColor:
+                          meterWizardStep >= step
+                            ? "var(--brand-primary)"
+                            : "var(--wameed-border)",
+                      }}
+                    >
+                      {step}
+                    </div>
+                    <div
+                      className="mt-2 truncate text-xs font-semibold"
+                      style={{
+                        color:
+                          meterWizardStep === step
+                            ? "var(--brand-primary)"
+                            : "var(--brand-muted)",
+                      }}
+                    >
+                      {tr(label)}
+                    </div>
+                  </div>
                 ))}
-              </select>
-            </label>
-            <div className="grid gap-4 sm:grid-cols-2">
+              </div>
+              <div
+                className="h-1.5 overflow-hidden rounded-full"
+                style={{ background: "var(--wameed-border)" }}
+              >
+                <div
+                  className="h-full rounded-full transition-all"
+                  style={{
+                    width: `${(meterWizardStep / 3) * 100}%`,
+                    background: "var(--brand-primary)",
+                  }}
+                />
+              </div>
+              <div className="text-xs">
+                <span className="muted">
+                  {tr("Step")} {meterWizardStep} / 3
+                </span>
+              </div>
+            </div>
+
+            {meterError && <Notice message={meterError} error />}
+
+            {meterWizardStep === 1 && (
               <label className="block text-sm font-bold">
-                {tr("Meter type")}
+                {tr("Property")}
                 <select
+                  required
                   className="field"
-                  value={newMeter.meter_type}
+                  value={newMeter.property_id}
                   disabled={creatingMeter}
                   onChange={(e) =>
-                    setNewMeter({ ...newMeter, meter_type: e.target.value })
+                    setNewMeter({ ...newMeter, property_id: e.target.value })
                   }
                 >
-                  {Object.entries(typeLabels).map(([value, label]) => (
-                    <option value={value} key={value}>
-                      {tr(label)}
+                  <option value="">{tr("Select property")}</option>
+                  {properties.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
                     </option>
                   ))}
                 </select>
               </label>
-              <label className="block text-sm font-bold">
-                {tr("Meter number")}
-                <input
-                  className="field"
-                  required
-                  maxLength={50}
-                  disabled={creatingMeter}
-                  value={newMeter.meter_number}
-                  onChange={(e) =>
-                    setNewMeter({ ...newMeter, meter_number: e.target.value })
-                  }
-                />
-              </label>
-            </div>
+            )}
+
+            {meterWizardStep === 2 && (
+              <div className="space-y-4">
+                <label className="block text-sm font-bold">
+                  {tr("Meter type")}
+                  <select
+                    className="field"
+                    value={newMeter.meter_type}
+                    disabled={creatingMeter}
+                    onChange={(e) =>
+                      setNewMeter({ ...newMeter, meter_type: e.target.value })
+                    }
+                  >
+                    {Object.entries(typeLabels).map(([value, label]) => (
+                      <option value={value} key={value}>
+                        {tr(label)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block text-sm font-bold">
+                  {tr("Meter number")}
+                  <input
+                    className="field"
+                    required
+                    maxLength={50}
+                    disabled={creatingMeter}
+                    value={newMeter.meter_number}
+                    onChange={(e) =>
+                      setNewMeter({
+                        ...newMeter,
+                        meter_number: e.target.value,
+                      })
+                    }
+                  />
+                </label>
+              </div>
+            )}
+
+            {meterWizardStep === 3 && (
+              <div
+                className="space-y-3 rounded-xl border p-4"
+                style={{ borderColor: "var(--wameed-border)" }}
+              >
+                <h3 className="text-sm font-bold">{tr("Review")}</h3>
+                {[
+                  {
+                    label: "Property",
+                    value:
+                      properties.find(
+                        (p) => String(p.id) === newMeter.property_id,
+                      )?.name || "—",
+                  },
+                  {
+                    label: "Meter type",
+                    value: tr(typeLabels[newMeter.meter_type] || newMeter.meter_type),
+                  },
+                  {
+                    label: "Meter number",
+                    value: newMeter.meter_number.trim() || "—",
+                  },
+                ].map((item) => (
+                  <div
+                    key={item.label}
+                    className="flex items-start justify-between gap-4 border-b pb-3 last:border-0 last:pb-0"
+                    style={{ borderColor: "var(--wameed-border)" }}
+                  >
+                    <span className="muted text-sm">{tr(item.label)}</span>
+                    <span className="text-right text-sm font-semibold">
+                      {item.value}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
             {properties.length === 0 && (
               <p className="muted text-sm">
                 {tr(
@@ -635,20 +855,33 @@ export default function MeterCalculation() {
                 )}
               </p>
             )}
-            <div className="flex flex-wrap justify-end gap-2">
+
+            <div className="flex flex-wrap justify-between gap-2">
               <button
                 type="button"
                 className="btn"
                 disabled={creatingMeter}
-                onClick={() => setShowAddMeter(false)}
+                onClick={() => {
+                  if (meterWizardStep > 1) {
+                    setMeterWizardStep((step) => Math.max(1, step - 1));
+                  } else {
+                    resetNewMeter();
+                    setShowAddMeter(false);
+                  }
+                }}
               >
-                {tr("Cancel")}
+                {meterWizardStep === 1 ? tr("Cancel") : tr("Previous")}
               </button>
               <button
+                type="submit"
                 className="btn btn-primary"
                 disabled={creatingMeter || properties.length === 0}
               >
-                {creatingMeter ? tr("Registering…") : tr("Register meter")}
+                {creatingMeter
+                  ? tr("Registering…")
+                  : meterWizardStep < 3
+                    ? tr("Next")
+                    : tr("Register meter")}
               </button>
             </div>
           </form>

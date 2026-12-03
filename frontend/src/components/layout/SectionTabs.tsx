@@ -1,50 +1,49 @@
-
-import { useEffect, useRef } from "react";
 import { Link, useLocation } from "react-router-dom";
+import { useAuth } from "../../contexts/AuthContext";
 import { useLanguage } from "../../contexts/LanguageContext";
 import { usePermissions } from "../../contexts/PermissionsContext";
-import { visibleGroups, matchesPath } from "./workspaceNavigation";
+import { matchesPath, visibleGroups } from "./workspaceNavigation";
 
 export default function SectionTabs() {
-  const { tr, language } = useLanguage();
-  const navRef = useRef<HTMLElement>(null);
+  const location = useLocation();
+  const { user } = useAuth();
+  const { tr } = useLanguage();
   const { can } = usePermissions();
-  const { pathname } = useLocation();
 
-  const group = visibleGroups(can).find((g) =>
-    g.matches.some((path) => matchesPath(pathname, path)),
+  const groups = visibleGroups((resource) =>
+    user?.role === "super_admin" ? true : can(resource),
   );
 
-  useEffect(() => {
-    navRef.current
-      ?.querySelector<HTMLElement>('[aria-current="page"]')
-      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [pathname, group?.id, language]);
+  const currentGroup = groups.find((group) =>
+    group.matches.some((prefix) =>
+      matchesPath(location.pathname, prefix),
+    ),
+  );
 
-  if (!group || !["properties", "leasing", "finance"].includes(group.id)) {
+  if (!currentGroup || currentGroup.tabs.length < 2) {
     return null;
   }
 
   return (
     <nav
-      ref={navRef}
       aria-label={tr("Section navigation")}
-      className="workspace-tabs mb-5 flex gap-2 rounded-2xl border border-[var(--wameed-border)] bg-[var(--wameed-surface)] p-2"
+      className="workspace-tabs mb-6 flex items-center gap-2 border-b border-[var(--wameed-border)] pb-3"
     >
-      {group.tabs.map(({ path, label, icon: Icon }) => {
+      {currentGroup.tabs.map(({ path, label, icon: Icon }) => {
         const active =
-          matchesPath(pathname, path) ||
-          (path === "/properties" && matchesPath(pathname, "/units"));
+          path === "/reports"
+            ? location.pathname === path
+            : matchesPath(location.pathname, path);
 
         return (
           <Link
             key={path}
             to={path}
             aria-current={active ? "page" : undefined}
-            className={`workspace-tab inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-xl px-4 py-2 text-sm font-bold transition-colors ${
+            className={`workspace-tab inline-flex min-h-10 shrink-0 items-center gap-2 rounded-xl px-4 py-2 text-sm font-bold transition-colors ${
               active
                 ? "workspace-tab-active"
-                : "muted hover:bg-emerald-500/5"
+                : "muted hover:bg-[var(--brand-soft)]"
             }`}
           >
             <Icon size={17} aria-hidden="true" />

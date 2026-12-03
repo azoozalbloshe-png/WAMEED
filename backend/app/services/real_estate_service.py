@@ -1,9 +1,12 @@
 from sqlalchemy.orm import Session
+from sqlalchemy import or_
 from datetime import datetime, timedelta
 from typing import List, Optional, Tuple
+from app.models.user import AuditLog
 from app.models.real_estate import (
     Property,
     Tenant,
+    Contract,
     Meter,
     MeterReading,
     PropertyType,
@@ -29,9 +32,19 @@ from app.schemas.real_estate import (
 class RealEstateService:
     """Service layer for real estate operations."""
     
-    def __init__(self, db: Session, customer_account_id: Optional[int] = None):
+    def __init__(self, db: Session, customer_account_id: Optional[int] = None, actor_user_id: Optional[int] = None):
         self.db = db
         self.customer_account_id = customer_account_id
+        self.actor_user_id = actor_user_id
+
+    def _audit(self, action: str, kind: str, record_id: int):
+        self.db.add(AuditLog(
+            actor_user_id=self.actor_user_id,
+            customer_account_id=self.customer_account_id,
+            action=action,
+            target_type=kind,
+            target_id=str(record_id),
+        ))
 
     def _query(self, model):
         query = self.db.query(model)
@@ -56,6 +69,8 @@ class RealEstateService:
             monthly_rent=property_data.monthly_rent
         )
         self.db.add(property_obj)
+        self.db.flush()
+        self._audit('property.create', 'properties', property_obj.id)
         self.db.commit()
         self.db.refresh(property_obj)
         return property_obj
@@ -80,6 +95,7 @@ class RealEstateService:
         for field, value in update_data.items():
             setattr(property_obj, field, value)
         property_obj.updated_at = datetime.utcnow()
+        self._audit('property.update', 'properties', property_obj.id)
         self.db.commit()
         self.db.refresh(property_obj)
         return property_obj
@@ -102,7 +118,15 @@ class RealEstateService:
         property_obj = self.get_property(property_id)
         if not property_obj:
             return {}
-        tenants = self._query(Tenant).filter(Tenant.property_id == property_id).all()
+        contract_tenant_ids = self._query(Contract).with_entities(Contract.tenant_id).filter(
+            Contract.property_id == property_id
+        )
+        tenants = self._query(Tenant).filter(
+            or_(
+                Tenant.property_id == property_id,
+                Tenant.id.in_(contract_tenant_ids),
+            )
+        ).all()
         occupied_units = len(tenants)
         return {
             "property_id": property_id,
@@ -131,6 +155,8 @@ class RealEstateService:
             deposit_amount=tenant_data.deposit_amount
         )
         self.db.add(tenant_obj)
+        self.db.flush()
+        self._audit('tenant.create', 'tenants', tenant_obj.id)
         self.db.commit()
         self.db.refresh(tenant_obj)
         return tenant_obj
@@ -145,7 +171,15 @@ class RealEstateService:
     
     def get_tenants_by_property(self, property_id: int) -> List[Tenant]:
         """Get all tenants for a property."""
-        return self._query(Tenant).filter(Tenant.property_id == property_id).all()
+        contract_tenant_ids = self._query(Contract).with_entities(Contract.tenant_id).filter(
+            Contract.property_id == property_id
+        )
+        return self._query(Tenant).filter(
+            or_(
+                Tenant.property_id == property_id,
+                Tenant.id.in_(contract_tenant_ids),
+            )
+        ).all()
     
     def update_tenant(self, tenant_id: int, tenant_data: TenantUpdate) -> Optional[Tenant]:
         """Update a tenant."""
@@ -156,6 +190,7 @@ class RealEstateService:
         for field, value in update_data.items():
             setattr(tenant_obj, field, value)
         tenant_obj.updated_at = datetime.utcnow()
+        self._audit('tenant.update', 'tenants', tenant_obj.id)
         self.db.commit()
         self.db.refresh(tenant_obj)
         return tenant_obj

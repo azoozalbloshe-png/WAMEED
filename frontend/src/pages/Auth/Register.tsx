@@ -176,7 +176,7 @@ export default function Register() {
             {tr("You will be redirected to your dashboard shortly...")}
           </p>
           <Loader2
-            className="animate-spin mx-auto mt-6 text-amber-400"
+            className="animate-spin mx-auto mt-6 text-[var(--brand-primary)]"
             size={32}
           />
         </div>

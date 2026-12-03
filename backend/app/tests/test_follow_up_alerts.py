@@ -70,3 +70,44 @@ def test_renewal_clears_old_contract_reminder_but_keeps_unpaid_rent(client,db,es
     rows=client.get(BASE+'/alerts',headers=h).json()['items']
     assert not any(a['type']=='renewal' and a['href']==f'/contracts/{c.id}' for a in rows)
     assert any(a['type']=='renewal' and a['href']==f'/contracts/{result.json()["id"]}' for a in rows)
+
+
+
+def test_alert_can_be_marked_read_and_unread(client, db, estate):
+    owner, p, t, c, h, other = estate
+
+    rows = client.get(BASE + '/alerts', headers=h).json()['items']
+    alert = next(a for a in rows if a['type'] == 'overdue')
+    alert_id = alert['id']
+
+    marked = client.post(
+        BASE + '/alerts/read',
+        headers=h,
+        json={'alert_id': alert_id},
+    )
+    assert marked.status_code == 200, marked.text
+    assert marked.json()['is_read'] is True
+
+    rows = client.get(BASE + '/alerts', headers=h).json()['items']
+    current = next(a for a in rows if a['id'] == alert_id)
+    assert current['is_read'] is True
+
+    unread = client.post(
+        BASE + '/alerts/unread',
+        headers=h,
+        json={'alert_id': alert_id},
+    )
+    assert unread.status_code == 200, unread.text
+    assert unread.json()['is_read'] is False
+
+    rows = client.get(BASE + '/alerts', headers=h).json()['items']
+    current = next(a for a in rows if a['id'] == alert_id)
+    assert current['is_read'] is False
+
+    # A different user cannot change another user's alert state.
+    forbidden = client.post(
+        BASE + '/alerts/unread',
+        headers=other,
+        json={'alert_id': alert_id},
+    )
+    assert forbidden.status_code == 404

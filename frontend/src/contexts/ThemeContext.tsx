@@ -62,7 +62,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         setColorTheme(resolveColorTheme(event.newValue).id);
       if (event.key === null) {
         setTheme("light");
-        setColorTheme("wameed");
+        setColorTheme("ocean");
       }
     };
     window.addEventListener("storage", sync);

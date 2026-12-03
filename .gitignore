@@ -77,3 +77,20 @@ frontend/dist/
 # Backup files
 *.bak
 *.backup
+
+# Wameed local private data and generated backups
+/.backups/
+**/test-venv/
+/work/deployment-private/
+dev.config.json
+Wameed_Full_Audit_*.txt
+# Timestamped source backups
+*.before_*
+*.backup-*
+
+# Additional timestamped and broken backup files
+*.bak_*
+*.backup_*
+*.before-*
+*.broken
+*.broken-*

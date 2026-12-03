@@ -166,7 +166,13 @@ def delete(user_id: int, db=Depends(get_db), actor=Depends(get_current_superuser
     reason = deletion_blocker(db, user, actor)
     if reason:
         raise HTTPException(409, reason)
-    from app.models.user import PasswordReset, VerificationChallenge, RecoveryRequest
+    from app.models.user import PasswordReset, VerificationChallenge, RecoveryRequest, UserSession
+
+    # Explicitly remove all sessions before deleting the user.
+    db.query(UserSession).filter(
+        UserSession.user_id == user.id
+    ).delete(synchronize_session=False)
+
     account = db.get(CustomerAccount, user.customer_account_id)
     # Preserve past audit events while removing references to the deleted login.
     db.query(PasswordReset).filter(PasswordReset.user_id == user.id).delete()

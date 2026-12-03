@@ -64,3 +64,88 @@ def test_archived_dependents_and_permissions(client,db,estate):
     assert client.get(f'{BASE}/units/{uid}/lifecycle',headers=h).status_code==403
     assert client.post(f'{BASE}/units/{uid}/archive',headers=h).status_code==403
     assert client.delete(f'{BASE}/units/{uid}',headers=h).status_code==403
+
+
+def test_unit_archive_permission_is_independent_from_delete(client, db, estate):
+    owner, p, t, c, h, other = estate
+
+    uid = client.post(
+        f'{BASE}/properties/{p.id}/units',
+        headers=h,
+        json={'number': 'ArchiveOnly'},
+    ).json()['id']
+
+    db.add(RolePolicy(
+        role=owner.role,
+        permissions=[
+            'properties:read',
+            'units:read',
+            'units:archive',
+        ],
+    ))
+    db.commit()
+
+    permissions = client.get(BASE + '/permissions', headers=h).json()
+    assert permissions['units']['archive'] is True
+    assert permissions['units']['delete'] is False
+    assert permissions['properties']['archive'] is False
+
+    assert client.get(
+        f'{BASE}/units/{uid}/lifecycle', headers=h
+    ).status_code == 200
+
+    assert client.post(
+        f'{BASE}/units/{uid}/archive', headers=h
+    ).status_code == 200
+
+    assert client.delete(
+        f'{BASE}/units/{uid}', headers=h
+    ).status_code == 403
+
+    assert client.post(
+        f'{BASE}/units/{uid}/restore', headers=h
+    ).status_code == 200
+
+    assert client.get(
+        f'{BASE}/properties/{p.id}/lifecycle', headers=h
+    ).status_code == 403
+
+    assert client.post(
+        f'{BASE}/properties/{p.id}/archive', headers=h
+    ).status_code == 403
+
+
+def test_unit_delete_permission_does_not_grant_archive(client, db, estate):
+    owner, p, t, c, h, other = estate
+
+    uid = client.post(
+        f'{BASE}/properties/{p.id}/units',
+        headers=h,
+        json={'number': 'DeleteOnly'},
+    ).json()['id']
+
+    db.add(RolePolicy(
+        role=owner.role,
+        permissions=[
+            'properties:read',
+            'units:read',
+            'units:delete',
+        ],
+    ))
+    db.commit()
+
+    permissions = client.get(BASE + '/permissions', headers=h).json()
+    assert permissions['units']['delete'] is True
+    assert permissions['units']['archive'] is False
+
+    assert client.get(
+        f'{BASE}/units/{uid}/lifecycle', headers=h
+    ).status_code == 200
+
+    assert client.post(
+        f'{BASE}/units/{uid}/archive', headers=h
+    ).status_code == 403
+
+    assert client.delete(
+        f'{BASE}/units/{uid}', headers=h
+    ).status_code == 204

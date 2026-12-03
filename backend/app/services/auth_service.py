@@ -1,10 +1,12 @@
+import hashlib
+import secrets
 from datetime import datetime, timedelta
 from typing import Optional
 from sqlalchemy.orm import Session
 from passlib.context import CryptContext
 from jose import JWTError, jwt
 
-from app.models.user import User
+from app.models.user import User, UserSession
 from app.models.user import CustomerAccount
 from app.config import settings
 from app.schemas.token import Token, TokenData, PasswordResetRequest, PasswordResetResponse
@@ -33,6 +35,7 @@ class AuthService:
 
     def create_access_token(self, data: dict, expires_delta: Optional[timedelta] = None) -> str:
         to_encode = data.copy()
+        to_encode["jti"] = secrets.token_urlsafe(16)
         if expires_delta:
             expire = datetime.utcnow() + expires_delta
         else:
@@ -126,12 +129,24 @@ class AuthService:
     def user_response(user: User) -> UserResponse:
         return UserResponse.model_validate(user)
 
-    def authenticate_user(self, username: str, password: str, remember_me: bool = False) -> Token:
-        """Authenticate a user and return a token."""
+    def authenticate_user(
+        self,
+        username: str,
+        password: str,
+        remember_me: bool = False,
+        ip_address: str | None = None,
+        user_agent: str | None = None,
+    ) -> Token:
+        """Authenticate user and register a login session."""
+
         user = self.get_user_by_email(username) or self.get_user_by_username(username)
         now = datetime.utcnow()
+
         if user and user.locked_until and user.locked_until > now:
-            raise ValueError('Sign-in is temporarily locked after unsuccessful attempts. Try again later.')
+            raise ValueError(
+                "Sign-in is temporarily locked after unsuccessful attempts. Try again later."
+            )
+
         if not user or not self.verify_password(password, user.hashed_password):
             if user:
                 user.failed_login_attempts = (user.failed_login_attempts or 0) + 1
@@ -139,22 +154,74 @@ class AuthService:
                     user.locked_until = now + timedelta(minutes=15)
                 self.db.commit()
             raise ValueError("Invalid credentials")
+
         account = self.db.get(CustomerAccount, user.customer_account_id)
         if not account or account.status != "active":
-            raise ValueError('Your workspace is suspended.')
+            raise ValueError("Your workspace is suspended.")
+
         if not user.is_active:
-            raise ValueError('Your account is suspended. Contact the platform administrator.')
+            raise ValueError(
+                "Your account is suspended. Contact the platform administrator."
+            )
+
+        duration = timedelta(days=14) if remember_me else timedelta(hours=8)
+
+        access_token = self.create_access_token(
+            data={
+                "sub": user.email,
+                "role": user.role,
+                "ver": user.token_version or 0,
+            },
+            expires_delta=duration,
+        )
+
+        ua = (user_agent or "").lower()
+
+        if "edg/" in ua:
+            browser = "Edge"
+        elif "firefox/" in ua:
+            browser = "Firefox"
+        elif "chrome/" in ua:
+            browser = "Chrome"
+        elif "safari/" in ua:
+            browser = "Safari"
+        else:
+            browser = "Unknown"
+
+        if "iphone" in ua:
+            device_name = "iPhone"
+        elif "android" in ua:
+            device_name = "Android"
+        elif "macintosh" in ua or "mac os" in ua:
+            device_name = "Mac"
+        elif "windows" in ua:
+            device_name = "Windows"
+        elif "linux" in ua:
+            device_name = "Linux"
+        else:
+            device_name = "Unknown"
+
+        session = UserSession(
+            user_id=user.id,
+            session_token_hash=hashlib.sha256(
+                access_token.encode("utf-8")
+            ).hexdigest(),
+            device_name=device_name,
+            browser=browser,
+            ip_address=ip_address,
+            created_at=now,
+            last_seen_at=now,
+            expires_at=now + duration,
+        )
 
         user.failed_login_attempts = 0
         user.locked_until = None
         user.last_login_at = now
+
+        self.db.add(session)
         self.db.commit()
         self.db.refresh(user)
-        duration = timedelta(days=14) if remember_me else timedelta(hours=8)
-        access_token = self.create_access_token(
-            data={"sub": user.email, "role": user.role, "ver": user.token_version or 0},
-            expires_delta=duration,
-        )
+
         return Token(
             access_token=access_token,
             token_type="bearer",

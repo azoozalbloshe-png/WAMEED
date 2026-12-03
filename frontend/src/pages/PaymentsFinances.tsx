@@ -1,7 +1,7 @@
-import QuietSection, { FilterPanel } from "../components/platform/QuietSection";
+import QuietSection from "../components/platform/QuietSection";
 import { businessDay, businessDateTimeIso } from "../utils/businessDate";
 import AddButton from "../components/platform/AddButton";
-import { Wallet as PageTitleIcon } from "lucide-react";
+import { Wallet as PageTitleIcon, Receipt, FileText, TrendingUp, Pencil } from "lucide-react";
 import LocalizedInput from "../components/platform/LocalizedInput";
 import { useLanguage as useUiLanguage } from "../contexts/LanguageContext";
 import { tr, direction } from "../i18n/runtime";
@@ -22,9 +22,15 @@ import {
   useData,
 } from "../components/platform/UI";
 import Attachments from "../components/platform/Attachments";
+function dateTimeLocal(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const pad = (part: number) => String(part).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 export default function PaymentsFinances() {
   useUiLanguage();
-  const [query, setQuery] = useState("");
   const [params, setParams] = useSearchParams();
   const { can, loading: permissionsLoading } = usePermissions();
   const { data, error, loading, refresh } = useData(async () => {
@@ -36,11 +42,11 @@ export default function PaymentsFinances() {
     ]);
     return { properties, contracts, payments, expenses };
   }, [permissionsLoading]);
-  const [property, setProperty] = useState(params.get("property_id") || ""),
-    [from, setFrom] = useState(""),
-    [to, setTo] = useState(""),
-    [category, setCategory] = useState(""),
-    [busy, setBusy] = useState(false),
+  const property = params.get("property_id") || "";
+  const from = params.get("from") || "";
+  const to = params.get("to") || "";
+  const category = params.get("category") || "";
+  const [busy, setBusy] = useState(false),
     [message, setMessage] = useState(""),
     [failure, setFailure] = useState(""),
     [tab, setTab] = useState(
@@ -48,23 +54,16 @@ export default function PaymentsFinances() {
     ),
     [formOpen, setFormOpen] = useState(false),
     [units, setUnits] = useState<any[]>([]);
+  const [editingRecord, setEditingRecord] = useState<{ type: "payments" | "expenses"; id: number } | null>(null);
+
+  useEffect(() => {
+    const view = params.get("view");
+    if (view === "payments" || view === "expenses") setTab(view);
+  }, [params]);
+
   const createRequested = params.get("action") === "create";
   const canCreatePayment = can("payments", "create");
-  useEffect(() => {
-    if (!createRequested || permissionsLoading || !canCreatePayment) return;
-    setTab("payments");
-    setFailure("");
-    setFormOpen(true);
-    const next = new URLSearchParams(params);
-    next.delete("action");
-    setParams(next, { replace: true });
-  }, [
-    createRequested,
-    permissionsLoading,
-    canCreatePayment,
-    params,
-    setParams,
-  ]);
+  const canCreateExpense = can("expenses", "create");
   const paymentBlank = {
     contract_id: params.get("contract_id") || "",
     amount: "",
@@ -84,6 +83,38 @@ export default function PaymentsFinances() {
   };
   const [payment, setPayment] = useState(paymentBlank),
     [expense, setExpense] = useState(expenseBlank);
+  const [paymentWizardStep, setPaymentWizardStep] = useState(1);
+
+  useEffect(() => {
+    if (!createRequested || permissionsLoading) return;
+
+    const expenseRequested = params.get("tab") === "expenses";
+
+    if (expenseRequested) {
+      if (!canCreateExpense) return;
+      setTab("expenses");
+      setExpense(expenseBlank);
+    } else {
+      if (!canCreatePayment) return;
+      setTab("payments");
+      setPayment(paymentBlank);
+    }
+
+    setFailure("");
+    setFormOpen(true);
+
+    const next = new URLSearchParams(params);
+    next.delete("action");
+    setParams(next, { replace: true });
+  }, [
+    createRequested,
+    permissionsLoading,
+    canCreatePayment,
+    canCreateExpense,
+    params,
+    setParams,
+  ]);
+
   useEffect(() => {
     if (expense.property_id)
       platform
@@ -105,9 +136,6 @@ export default function PaymentsFinances() {
   };
   const payments = (data?.payments || []).filter(
     (p) =>
-      `${p.tenant_name} ${p.property_name} ${p.transaction_code || ""}`
-        .toLocaleLowerCase()
-        .includes(query.toLocaleLowerCase()) &&
       filterDate(p.paid_at) &&
       (!params.get("contract_id") ||
         String(p.contract_id) === params.get("contract_id")) &&
@@ -117,47 +145,83 @@ export default function PaymentsFinances() {
   );
   const expenses = (data?.expenses || []).filter(
     (e) =>
-      `${e.property_name} ${e.category} ${e.description || ""} ${e.invoice_reference || ""}`
-        .toLocaleLowerCase()
-        .includes(query.toLocaleLowerCase()) &&
       filterDate(e.spent_at) &&
       (!property || e.property_id === Number(property)) &&
       (!category || e.category === category) &&
       (!params.get("unit_id") ||
         String((e as any).unit_id) === params.get("unit_id")),
   );
+  // Financial overview uses only the shared date and property filters.
+  // Contract, unit, and category filters remain exclusive to their record lists.
+  const summaryPayments = (data?.payments || []).filter(
+    (p) =>
+      filterDate(p.paid_at) &&
+      (!property ||
+        data?.contracts.find((c) => c.id === p.contract_id)?.property_id ===
+          Number(property)),
+  );
+  const summaryExpenses = (data?.expenses || []).filter(
+    (e) =>
+      filterDate(e.spent_at) &&
+      (!property || e.property_id === Number(property)),
+  );
+  const totalCollected = summaryPayments.reduce((sum, item) => sum + item.amount, 0);
+  const totalSpent = summaryExpenses.reduce((sum, item) => sum + item.amount, 0);
+  const showCashNet = can("payments") && can("expenses");
+
   async function save(e: FormEvent) {
     e.preventDefault();
     setBusy(true);
     setFailure("");
     try {
       if (tab === "payments") {
-        await realEstateService.createPayment({
-          ...payment,
-          contract_id: Number(payment.contract_id),
+        const payload = {
           amount: Number(payment.amount),
           paid_at: businessDateTimeIso(payment.paid_at),
+          method: payment.method || null,
           transaction_code: payment.transaction_code.trim() || null,
-        });
+          notes: payment.notes.trim() || null,
+        };
+
+        if (editingRecord?.type === "payments") {
+          await realEstateService.updatePayment(editingRecord.id, payload);
+        } else {
+          await realEstateService.createPayment({
+            ...payload,
+            contract_id: Number(payment.contract_id),
+          });
+        }
         setPayment(paymentBlank);
       } else {
-        await realEstateService.createExpense({
-          ...expense,
+        const payload = {
           property_id: Number(expense.property_id),
           unit_id: expense.unit_id ? Number(expense.unit_id) : null,
           amount: Number(expense.amount),
           spent_at: businessDateTimeIso(expense.spent_at),
+          category: expense.category.trim(),
+          description: expense.description.trim() || null,
           invoice_reference: expense.invoice_reference.trim() || null,
-        });
+        };
+
+        if (editingRecord?.type === "expenses") {
+          await realEstateService.updateExpense(editingRecord.id, payload);
+        } else {
+          await realEstateService.createExpense(payload);
+        }
         setExpense(expenseBlank);
       }
+
+      const wasEditing = Boolean(editingRecord);
       setMessage(
-        tab === "payments"
-          ? tr("Payment saved")
-          : tr(
-              "Expense saved. You can now attach its invoice below the record.",
-            ),
+        wasEditing
+          ? tr("Changes saved")
+          : tab === "payments"
+            ? tr("Payment saved")
+            : tr("Expense saved. You can now attach its invoice below the record."),
       );
+      setEditingRecord(null);
+      setFailure("");
+      setPaymentWizardStep(1);
       setFormOpen(false);
       refresh();
     } catch (e) {
@@ -173,7 +237,7 @@ export default function PaymentsFinances() {
   }
   return (
     <section
-      className="quiet-workspace mx-auto max-w-7xl space-y-5"
+      className="quiet-workspace finance-workspace mx-auto max-w-7xl space-y-5"
       dir={direction()}
     >
       <PageHead
@@ -187,6 +251,9 @@ export default function PaymentsFinances() {
           <AddButton
             onClick={() => {
               setFailure("");
+              setEditingRecord(null);
+              if (tab === "payments") setPayment(paymentBlank);
+              else setExpense(expenseBlank);
               setFormOpen(true);
             }}
           >
@@ -196,112 +263,101 @@ export default function PaymentsFinances() {
       </PageHead>
       <Notice message={message} />
       <Notice message={error || failure} error />
-      <nav
-        className="flex flex-wrap gap-2"
-        aria-label={tr("Financial section")}
-      >
-        {[
-          ["payments", tr("Rent collections")],
-          ["expenses", tr("Expenses & invoices")],
-        ].map(([key, label]) => (
-          <button
-            className={`btn ${tab === key ? "btn-primary" : ""}`}
-            key={key}
-            aria-pressed={tab === key}
-            onClick={() => {
-              setTab(key);
-              setFormOpen(false);
-            }}
-          >
-            {label}
-          </button>
-        ))}
+      {(can("payments") || can("expenses")) && (
+        <section
+          className="finance-stats-grid grid grid-cols-3 gap-2 sm:gap-3"
+          aria-label={tr("Financial overview")}
+        >
+          {can("payments") && (
+            <article className="finance-stat-card finance-stat-collected">
+              <div className="finance-stat-top">
+                <div className="finance-stat-icon">
+                  <Receipt size={21} strokeWidth={1.9} />
+                </div>
+                <span className="finance-stat-label">{tr("Cash collected")}</span>
+              </div>
+              <strong className="finance-stat-value" dir="ltr">
+                {money(totalCollected)}
+              </strong>
+              <span className="finance-stat-accent" aria-hidden="true" />
+            </article>
+          )}
+
+          {can("expenses") && (
+            <article className="finance-stat-card finance-stat-expenses">
+              <div className="finance-stat-top">
+                <div className="finance-stat-icon">
+                  <FileText size={21} strokeWidth={1.9} />
+                </div>
+                <span className="finance-stat-label">{tr("Recorded expenses")}</span>
+              </div>
+              <strong className="finance-stat-value" dir="ltr">
+                {money(totalSpent)}
+              </strong>
+              <span className="finance-stat-accent" aria-hidden="true" />
+            </article>
+          )}
+
+          {showCashNet && (
+            <article className={`finance-stat-card finance-stat-net ${totalCollected - totalSpent >= 0 ? "is-positive" : "is-negative"}`}>
+              <div className="finance-stat-top">
+                <div className="finance-stat-icon">
+                  <TrendingUp size={21} strokeWidth={1.9} />
+                </div>
+                <span className="finance-stat-label">{tr("Net cash flow")}</span>
+              </div>
+              <strong className="finance-stat-value" dir="ltr">
+                {money(totalCollected - totalSpent)}
+              </strong>
+              <span className="finance-stat-accent" aria-hidden="true" />
+            </article>
+          )}
+
+          <p className="text-xs muted col-span-3">
+            {tr("Financial overview filter note")}
+          </p>
+        </section>
+      )}
+
+      <nav className="finance-section-switch" aria-label={tr("Financial section")}>
+        <button
+          type="button"
+          className={`finance-section-option ${tab === "payments" ? "is-active" : ""}`}
+          aria-pressed={tab === "payments"}
+          onClick={() => {
+            setTab("payments");
+            setFormOpen(false);
+            setEditingRecord(null);
+            const next = new URLSearchParams(params);
+            next.set("view", "payments");
+            next.delete("unit_id");
+            setParams(next, { replace: true });
+          }}
+        >
+          <Receipt size={17} strokeWidth={2} />
+          <span>{tr("Rent collections")}</span>
+          <span className="finance-section-count">{payments.length}</span>
+        </button>
+
+        <button
+          type="button"
+          className={`finance-section-option ${tab === "expenses" ? "is-active" : ""}`}
+          aria-pressed={tab === "expenses"}
+          onClick={() => {
+            setTab("expenses");
+            setFormOpen(false);
+            setEditingRecord(null);
+            const next = new URLSearchParams(params);
+            next.set("view", "expenses");
+            next.delete("contract_id");
+            setParams(next, { replace: true });
+          }}
+        >
+          <FileText size={17} strokeWidth={2} />
+          <span>{tr("Expenses & invoices")}</span>
+          <span className="finance-section-count">{expenses.length}</span>
+        </button>
       </nav>
-      <FilterPanel
-        search={
-          <label className="text-xs font-bold">
-            {tr("Search records")}
-            <input
-              className="field"
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={tr("Name, property or reference")}
-            />
-          </label>
-        }
-        activeCount={
-          Number(!!property) +
-          Number(!!from) +
-          Number(!!to) +
-          Number(tab === "expenses" && !!category)
-        }
-        onClear={() => {
-          setProperty("");
-          setFrom("");
-          setTo("");
-          setCategory("");
-        }}
-      >
-        {" "}
-        <label className="text-xs">
-          {" "}
-          {tr("Property")}{" "}
-          <select
-            className="field"
-            value={property}
-            onChange={(e) => setProperty(e.target.value)}
-          >
-            <option value="">{tr("All properties")}</option>
-            {data?.properties.map((p) => (
-              <option value={p.id} key={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="text-xs">
-          {" "}
-          {tr("From")}{" "}
-          <LocalizedInput
-            type="date"
-            className="field"
-            value={from}
-            onChange={(e) => setFrom(e.target.value)}
-          />
-        </label>
-        <label className="text-xs">
-          {" "}
-          {tr("To")}{" "}
-          <LocalizedInput
-            type="date"
-            className="field"
-            min={from}
-            value={to}
-            onChange={(e) => setTo(e.target.value)}
-          />
-        </label>
-        {tab === "expenses" && (
-          <label className="text-xs">
-            {" "}
-            {tr("Category")}{" "}
-            <select
-              className="field"
-              value={category}
-              onChange={(e) => setCategory(e.target.value)}
-            >
-              <option value="">{tr("All categories")}</option>
-              {Array.from(new Set(data?.expenses.map((e) => e.category))).map(
-                (c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ),
-              )}
-            </select>
-          </label>
-        )}
-      </FilterPanel>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm">
           {" "}
@@ -325,140 +381,339 @@ export default function PaymentsFinances() {
       {formOpen && (
         <Modal
           title={tr(
-            tab === "payments"
-              ? "Record rent payment"
-              : "Record a property or unit expense",
+            editingRecord
+              ? tab === "payments" ? "Edit rent payment" : "Edit expense"
+              : tab === "payments"
+                ? "Record rent payment"
+                : "Record a property or unit expense",
           )}
           onClose={() => {
-            if (!busy) setFormOpen(false);
+            if (!busy) {
+              if (tab === "payments") setPayment(paymentBlank);
+              else setExpense(expenseBlank);
+              setFailure("");
+              setPaymentWizardStep(1);
+              setEditingRecord(null);
+              setFormOpen(false);
+            }
           }}
         >
-          <form className="space-y-4" onSubmit={save}>
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              {tab === "payments" ? (
+          <form
+            className="space-y-5"
+            onSubmit={(e) => {
+              if (tab === "payments" && paymentWizardStep < 3) {
+                e.preventDefault();
+                if (paymentWizardStep === 1 && !e.currentTarget.checkValidity()) {
+                  e.currentTarget.reportValidity();
+                  return;
+                }
+                setPaymentWizardStep((step) => Math.min(3, step + 1));
+                return;
+              }
+              void save(e);
+            }}
+          >
+            {tab === "payments" && (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-sm font-bold">{tr("Record rent payment")}</span>
+                  <span className="text-sm font-bold text-[var(--brand-primary)]">
+                    {paymentWizardStep} / 3
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-2 sm:gap-3">
+                  {["Contract", "Payment method", "Review"].map((label, index) => {
+                    const step = index + 1;
+                    const completed = paymentWizardStep >= step;
+                    const currentStep = paymentWizardStep === step;
+                    return (
+                      <div
+                        key={label}
+                        className="flex min-w-0 flex-col items-center gap-2"
+                        aria-current={currentStep ? "step" : undefined}
+                      >
+                        <div
+                          className="h-1.5 w-full rounded-full transition-colors duration-300"
+                          style={{
+                            backgroundColor: completed
+                              ? "var(--brand-primary)"
+                              : "var(--wameed-border)",
+                          }}
+                        />
+                        <span
+                          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-black"
+                          style={{
+                            backgroundColor: completed
+                              ? "var(--brand-primary)"
+                              : "var(--wameed-border)",
+                            color: completed
+                              ? "var(--brand-on-dark)"
+                              : "var(--brand-muted)",
+                            outline: currentStep ? "2px solid var(--brand-primary)" : "none",
+                            outlineOffset: "2px",
+                          }}
+                        >
+                          {step}
+                        </span>
+                        <span
+                          className="w-full min-w-0 break-words text-center text-[9px] font-bold leading-4 sm:text-xs"
+                          style={{
+                            color: currentStep
+                              ? "var(--brand-primary)"
+                              : "var(--brand-muted)",
+                          }}
+                        >
+                          {tr(label)}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {tab === "payments" ? (
+              <>
+                {paymentWizardStep === 1 && (
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <label className="text-sm sm:col-span-2">
+                      {tr("Contract")}
+                      <select
+                        className="field"
+                        required
+                        disabled={editingRecord?.type === "payments"}
+                        value={payment.contract_id}
+                        onChange={(e) => set("contract_id", e.target.value)}
+                      >
+                        <option value="">{tr("Select contract")}</option>
+                        {data?.contracts.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            #{c.id} · {c.tenant_name} · {c.property_name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="text-sm">
+                      {tr("Amount")}
+                      <LocalizedInput
+                        className="field"
+                        type="number"
+                        lang="en"
+                        min="0.01"
+                        step="0.01"
+                        required
+                        value={payment.amount}
+                        onChange={(e) => set("amount", e.target.value)}
+                      />
+                    </label>
+                    <label className="text-sm">
+                      {tr("Payment date")}
+                      <LocalizedInput
+                        className="field"
+                        type="datetime-local"
+                        required
+                        value={payment.paid_at}
+                        onChange={(e) => set("paid_at", e.target.value)}
+                      />
+                    </label>
+                  </div>
+                )}
+
+                {paymentWizardStep === 2 && (
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <label className="text-sm">
+                      {tr("Payment method")}
+                      <select
+                        className="field"
+                        value={payment.method}
+                        onChange={(e) => set("method", e.target.value)}
+                      >
+                        <option value="bank_transfer">{tr("Bank transfer")}</option>
+                        <option value="cash">{tr("Cash")}</option>
+                        <option value="card">{tr("Card")}</option>
+                        <option value="other">{tr("Other")}</option>
+                      </select>
+                    </label>
+                    <label className="text-sm">
+                      {tr("Transaction reference (optional)")}
+                      <LocalizedInput
+                        className="field"
+                        type="text"
+                        value={payment.transaction_code}
+                        onChange={(e) => set("transaction_code", e.target.value)}
+                      />
+                    </label>
+                    <label className="text-sm sm:col-span-2">
+                      {tr("Notes")}
+                      <LocalizedInput
+                        className="field"
+                        type="text"
+                        value={payment.notes}
+                        onChange={(e) => set("notes", e.target.value)}
+                      />
+                    </label>
+                  </div>
+                )}
+
+                {paymentWizardStep === 3 && (
+                  <section className="rounded-xl border border-[var(--wameed-border)] p-4 text-sm">
+                    <h3 className="mb-4 font-bold">{tr("Review")}</h3>
+                    <dl className="space-y-3">
+                      <div className="flex justify-between gap-3">
+                        <dt className="muted">{tr("Contract")}</dt>
+                        <dd className="text-end font-semibold">
+                          {(() => {
+                            const contract = data?.contracts.find(
+                              (c) => String(c.id) === payment.contract_id
+                            );
+                            return contract
+                              ? `#${contract.id} · ${contract.tenant_name} · ${contract.property_name}`
+                              : "—";
+                          })()}
+                        </dd>
+                      </div>
+                      <div className="flex justify-between gap-3">
+                        <dt className="muted">{tr("Amount")}</dt>
+                        <dd className="font-semibold">{payment.amount || "—"}</dd>
+                      </div>
+                      <div className="flex justify-between gap-3">
+                        <dt className="muted">{tr("Payment date")}</dt>
+                        <dd className="text-end">{payment.paid_at || "—"}</dd>
+                      </div>
+                      <div className="flex justify-between gap-3">
+                        <dt className="muted">{tr("Payment method")}</dt>
+                        <dd className="text-end">{tr(
+                          payment.method === "bank_transfer"
+                            ? "Bank transfer"
+                            : payment.method === "cash"
+                              ? "Cash"
+                              : payment.method === "card"
+                                ? "Card"
+                                : "Other"
+                        )}</dd>
+                      </div>
+                      {payment.transaction_code && (
+                        <div className="flex justify-between gap-3">
+                          <dt className="muted">{tr("Transaction reference (optional)")}</dt>
+                          <dd className="text-end">{payment.transaction_code}</dd>
+                        </div>
+                      )}
+                      {payment.notes && (
+                        <div className="border-t border-[var(--wameed-border)] pt-3">
+                          <dt className="muted mb-1">{tr("Notes")}</dt>
+                          <dd>{payment.notes}</dd>
+                        </div>
+                      )}
+                    </dl>
+                  </section>
+                )}
+              </>
+            ) : (
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 <label className="text-sm">
-                  {" "}
-                  {tr("Contract")}{" "}
+                  {tr("Property")}
                   <select
                     className="field"
                     required
-                    value={payment.contract_id}
-                    onChange={(e) => set("contract_id", e.target.value)}
+                    value={expense.property_id}
+                    onChange={(e) =>
+                      setExpense({
+                        ...expense,
+                        property_id: e.target.value,
+                        unit_id: "",
+                      })
+                    }
                   >
-                    <option value="">{tr("Select contract")}</option>
-                    {data?.contracts.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        #{c.id} · {c.tenant_name} · {c.property_name}
-                      </option>
+                    <option value="">{tr("Select property")}</option>
+                    {data?.properties.map((p) => (
+                      <option key={p.id} value={p.id}>{p.name}</option>
                     ))}
                   </select>
                 </label>
-              ) : (
-                <>
-                  <label className="text-sm">
-                    {" "}
-                    {tr("Property")}{" "}
-                    <select
-                      className="field"
-                      required
-                      value={expense.property_id}
-                      onChange={(e) =>
-                        setExpense({
-                          ...expense,
-                          property_id: e.target.value,
-                          unit_id: "",
-                        })
-                      }
-                    >
-                      <option value="">{tr("Select property")}</option>
-                      {data?.properties.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="text-sm">
-                    {" "}
-                    {tr("Unit (optional)")}{" "}
-                    <select
-                      className="field"
-                      value={expense.unit_id}
-                      onChange={(e) => set("unit_id", e.target.value)}
-                    >
-                      <option value="">{tr("Whole property")}</option>
-                      {units.map((u) => (
-                        <option key={u.id} value={u.id}>
-                          {u.number}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                </>
-              )}
-              {(tab === "payments"
-                ? [
-                    ["amount", tr("Amount"), "number"],
-                    ["paid_at", tr("Payment date"), "datetime-local"],
-                    [
-                      "transaction_code",
-                      tr("Transaction reference (optional)"),
-                      "text",
-                    ],
-                    ["notes", tr("Notes"), "text"],
-                  ]
-                : [
-                    ["amount", tr("Amount"), "number"],
-                    ["spent_at", tr("Date"), "datetime-local"],
-                    ["category", tr("Category"), "text"],
-                    [
-                      "invoice_reference",
-                      tr("Invoice number (optional)"),
-                      "text",
-                    ],
-                    ["description", tr("Description"), "text"],
-                  ]
-              ).map(([key, label, type]) => (
-                <label className="text-sm" key={key}>
-                  {label}
-                  <LocalizedInput
-                    className="field"
-                    type={type}
-                    lang={["number", "tel"].includes(type) ? "en" : undefined}
-                    min={type === "number" ? "0.01" : undefined}
-                    step={type === "number" ? "0.01" : undefined}
-                    required={[
-                      "amount",
-                      "paid_at",
-                      "spent_at",
-                      "category",
-                    ].includes(key)}
-                    value={(current as any)[key]}
-                    onChange={(e) => set(key, e.target.value)}
-                  />
-                </label>
-              ))}
-              {tab === "payments" && (
                 <label className="text-sm">
-                  {" "}
-                  {tr("Payment method")}{" "}
+                  {tr("Unit (optional)")}
                   <select
                     className="field"
-                    value={payment.method}
-                    onChange={(e) => set("method", e.target.value)}
+                    value={expense.unit_id}
+                    onChange={(e) => set("unit_id", e.target.value)}
                   >
-                    <option value="bank_transfer">{tr("Bank transfer")}</option>
-                    <option value="cash">{tr("Cash")}</option>
-                    <option value="card">{tr("Card")}</option>
-                    <option value="other">{tr("Other")}</option>
+                    <option value="">{tr("Whole property")}</option>
+                    {units.map((u) => (
+                      <option key={u.id} value={u.id}>{u.number}</option>
+                    ))}
                   </select>
                 </label>
-              )}
-            </div>
+                {[
+                  ["amount", tr("Amount"), "number"],
+                  ["spent_at", tr("Date"), "datetime-local"],
+                  ["category", tr("Category"), "text"],
+                  ["invoice_reference", tr("Invoice number (optional)"), "text"],
+                  ["description", tr("Description"), "text"],
+                ].map(([key, label, type]) => (
+                  <label className="text-sm" key={key}>
+                    {label}
+                    <LocalizedInput
+                      className="field"
+                      type={type}
+                      lang={type === "number" ? "en" : undefined}
+                      min={type === "number" ? "0.01" : undefined}
+                      step={type === "number" ? "0.01" : undefined}
+                      required={["amount", "spent_at", "category"].includes(key)}
+                      value={(current as any)[key]}
+                      onChange={(e) => set(key, e.target.value)}
+                    />
+                  </label>
+                ))}
+              </div>
+            )}
+
             <Notice message={failure} error />
-            <button className="btn btn-primary" disabled={busy}>
-              {busy ? tr("Saving\u2026") : tr("Save record")}
-            </button>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                {tab === "payments" && paymentWizardStep > 1 && (
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={busy}
+                    onClick={() => setPaymentWizardStep((step) => Math.max(1, step - 1))}
+                  >
+                    {tr("Previous")}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={busy}
+                  onClick={() => {
+                    if (tab === "payments") {
+                      setPayment(paymentBlank);
+                      setPaymentWizardStep(1);
+                    } else {
+                      setExpense(expenseBlank);
+                    }
+                    setFailure("");
+                    setEditingRecord(null);
+                    setFormOpen(false);
+                  }}
+                >
+                  {tr("Cancel")}
+                </button>
+              </div>
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={busy}
+              >
+                {busy
+                  ? tr("Saving…")
+                  : tab === "payments" && paymentWizardStep < 3
+                    ? tr("Next")
+                    : editingRecord
+                      ? tr("Save changes")
+                      : tr("Save record")}
+              </button>
+            </div>
           </form>
         </Modal>
       )}
@@ -468,32 +723,34 @@ export default function PaymentsFinances() {
         payments.length === 0 ? (
           <Empty>{tr("No matching payment records.")}</Empty>
         ) : (
-          <div className="space-y-3">
+          <div className="finance-record-grid grid items-start gap-4 lg:grid-cols-2">
             {payments.map((p) => (
-              <article key={p.id} className="panel space-y-3 p-4">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="min-w-0">
+              <article key={p.id} className="panel finance-record-card finance-payment-card min-w-0 space-y-4 rounded-2xl p-5">
+                <div className="finance-record-header flex items-start justify-between gap-3">
+                  <div className="finance-record-identity min-w-0">
                     <Link
-                      className="break-words font-black text-emerald-700"
+                      className="finance-record-primary-link break-words font-bold text-[var(--brand-link)]"
                       to={`/contracts/${p.contract_id}`}
                     >
                       {p.tenant_name} · {tr("Contract #")}
                       {p.contract_id}
                     </Link>
-                    <p className="muted mt-1 break-words text-xs">
+                    <p className="finance-record-subtitle muted mt-2 break-words text-sm">
                       {p.property_name}
                     </p>
                   </div>
-                  <div className="text-sm">
-                    <strong>{money(p.amount)}</strong>
-                    <p className="muted mt-1 text-xs">{day(p.paid_at)}</p>
+                  <div className="finance-record-amount shrink-0 rounded-xl bg-[var(--brand-soft)] px-3 py-2 text-end">
+                    <strong className="finance-record-total block text-lg font-black tabular-nums">
+                      {money(p.amount)}
+                    </strong>
+                    <span className="finance-record-date muted mt-1 block text-xs">{day(p.paid_at)}</span>
                   </div>
                 </div>
-                <QuietSection title={tr("Payment details")}>
-                  <dl className="grid gap-3 text-sm sm:grid-cols-2">
-                    <div>
+                <QuietSection title={tr("Payment details")} className="finance-record-details">
+                  <dl className="finance-record-fields grid gap-3 text-sm sm:grid-cols-2">
+                    <div className="min-w-0">
                       <dt className="muted text-xs">{tr("Payment method")}</dt>
-                      <dd>
+                      <dd className="mt-1 font-semibold">
                         {tr(
                           (
                             {
@@ -508,20 +765,47 @@ export default function PaymentsFinances() {
                         )}
                       </dd>
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <dt className="muted text-xs">{tr("Reference")}</dt>
-                      <dd className="break-words">
+                      <dd className="mt-1 break-words font-semibold">
                         {p.transaction_code || "—"}
                       </dd>
                     </div>
                     {p.notes && (
                       <div className="sm:col-span-2">
                         <dt className="muted text-xs">{tr("Notes")}</dt>
-                        <dd className="break-words">{p.notes}</dd>
+                        <dd className="mt-1 break-words">{p.notes}</dd>
                       </div>
                     )}
                   </dl>
                 </QuietSection>
+                {can("payments", "update") && (
+                  <div className="flex justify-end border-t border-[var(--wameed-border)] pt-3">
+                    <button
+                      type="button"
+                      className="finance-edit-button"
+                      title={tr("Edit")}
+                      aria-label={tr("Edit")}
+                      onClick={() => {
+                        setTab("payments");
+                        setPayment({
+                          contract_id: String(p.contract_id),
+                          amount: String(p.amount),
+                          paid_at: dateTimeLocal(p.paid_at),
+                          method: p.method || "bank_transfer",
+                          transaction_code: p.transaction_code || "",
+                          notes: p.notes || "",
+                        });
+                        setEditingRecord({ type: "payments", id: p.id });
+                        setPaymentWizardStep(1);
+                        setFailure("");
+                        setFormOpen(true);
+                      }}
+                    >
+                      <Pencil size={15} />
+                    </button>
+                  </div>
+                )}
               </article>
             ))}
           </div>
@@ -529,44 +813,82 @@ export default function PaymentsFinances() {
       ) : expenses.length === 0 ? (
         <Empty>{tr("No matching expenses.")}</Empty>
       ) : (
-        <div className="grid items-start gap-4 lg:grid-cols-2">
+        <div className="finance-record-grid grid items-start gap-4 lg:grid-cols-2">
           {expenses.map((e) => (
             <article
               key={e.id}
               id={`expense-${e.id}`}
-              className={`panel space-y-4 p-5 ${params.get("expense") === String(e.id) ? "ring-2 ring-amber-400" : ""}`}
+              className={`panel finance-record-card finance-expense-card min-w-0 space-y-4 rounded-2xl p-5 ${params.get("expense") === String(e.id) ? "ring-2 ring-[var(--brand-highlight)]" : ""}`}
             >
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <h2 className="font-bold">{e.category}</h2>
+              <div className="finance-record-header flex items-start justify-between gap-3">
+                <div className="finance-record-identity min-w-0">
+                  <h2 className="break-words font-bold">{e.category}</h2>
                   <Link
-                    className="mt-2 inline-block text-xs text-emerald-700 underline"
+                    className="finance-record-primary-link mt-2 inline-block break-words text-sm text-[var(--brand-link)] underline"
                     to={`/properties/${e.property_id}`}
                   >
                     {e.property_name}
                   </Link>
                 </div>
-                <strong>{money(e.amount)}</strong>
+                <div className="finance-record-amount shrink-0 rounded-xl bg-[var(--brand-soft)] px-3 py-2 text-end">
+                  <strong className="finance-record-total block text-lg font-black tabular-nums">
+                    {money(e.amount)}
+                  </strong>
+                  <span className="finance-record-date muted mt-1 block text-xs">{day(e.spent_at)}</span>
+                </div>
               </div>
-              <p className="muted text-xs">
-                {day(e.spent_at)} {tr("\u00B7 Invoice:")}{" "}
-                {e.invoice_reference || tr("Not recorded")}
-              </p>
-              {e.description && (
-                <p className="text-sm muted">{e.description}</p>
-              )}
-              {(e as any).unit_id && (
-                <Link
-                  to={`/units/${(e as any).unit_id}`}
-                  className="text-sm underline"
-                >
-                  {" "}
-                  {tr("Linked unit")}{" "}
-                </Link>
-              )}
-              <QuietSection title={tr("Invoice attachments")}>
-                <Attachments resource="expenses" id={e.id} />
+              <QuietSection title={tr("Expense details")} className="finance-record-details">
+                <div className="space-y-3">
+                  <div className="finance-record-invoice rounded-xl border border-[var(--wameed-border)] px-3 py-2">
+                    <p className="muted text-xs">{tr("Invoice:")}</p>
+                    <p className="mt-1 break-words text-sm font-semibold">
+                      {e.invoice_reference || tr("Not recorded")}
+                    </p>
+                  </div>
+                  {e.description && (
+                    <p className="finance-record-description break-words text-sm muted">{e.description}</p>
+                  )}
+                  {(e as any).unit_id && (
+                    <Link
+                      to={`/units/${(e as any).unit_id}`}
+                      className="finance-record-unit-link inline-block text-sm font-semibold text-[var(--brand-link)] underline"
+                    >
+                      {tr("Linked unit")}
+                    </Link>
+                  )}
+                  <div className="border-t border-[var(--wameed-border)] pt-3">
+                    <p className="mb-2 text-xs font-semibold muted">{tr("Invoice attachments")}</p>
+                    <Attachments resource="expenses" id={e.id} />
+                  </div>
+                </div>
               </QuietSection>
+              {can("expenses", "update") && (
+                <div className="flex justify-end border-t border-[var(--wameed-border)] pt-3">
+                  <button
+                    type="button"
+                    className="finance-edit-button"
+                    title={tr("Edit")}
+                    aria-label={tr("Edit")}
+                    onClick={() => {
+                      setTab("expenses");
+                      setExpense({
+                        property_id: String(e.property_id),
+                        unit_id: String((e as any).unit_id || ""),
+                        amount: String(e.amount),
+                        category: e.category || "",
+                        spent_at: dateTimeLocal(e.spent_at),
+                        description: e.description || "",
+                        invoice_reference: e.invoice_reference || "",
+                      });
+                      setEditingRecord({ type: "expenses", id: e.id });
+                      setFailure("");
+                      setFormOpen(true);
+                    }}
+                  >
+                    <Pencil size={15} />
+                  </button>
+                </div>
+              )}
             </article>
           ))}
         </div>

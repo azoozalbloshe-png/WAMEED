@@ -1,7 +1,11 @@
+import hashlib
+from datetime import datetime
+
 from fastapi import APIRouter, Depends, HTTPException, status, Request
 from fastapi.security import OAuth2PasswordBearer
 
 from app.database import get_db
+from app.models.user import UserSession
 from app.schemas.user import UserCreate, UserLogin, UserResponse, Token
 from app.schemas.token import PasswordResetRequest, PasswordResetResponse, RecoveryCodeRequest
 from app.services.auth_service import AuthService
@@ -13,6 +17,17 @@ from pydantic import BaseModel, Field
 class ResetPasswordBody(BaseModel):
     token: str = Field(min_length=20, max_length=200)
     new_password: str = Field(min_length=10, max_length=72)
+
+class UserSessionResponse(BaseModel):
+    id: int
+    device_name: str | None = None
+    browser: str | None = None
+    ip_address: str | None = None
+    created_at: datetime
+    last_seen_at: datetime
+    expires_at: datetime
+    is_current: bool
+
 
 auth_bp = APIRouter()
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
@@ -37,24 +52,39 @@ async def register(user_data: UserCreate, request: Request, db=Depends(get_db)):
         )
 
 
+
+
 @auth_bp.post("/login", response_model=Token)
-async def login(user_data: UserLogin, request: Request, db=Depends(get_db)):
-    'Sign in'
-    limit_auth(db,request,user_data.email,"login")
+async def login(
+    user_data: UserLogin,
+    request: Request,
+    db=Depends(get_db),
+):
+    """Sign in and register the login session."""
+
+    limit_auth(db, request, user_data.email, "login")
     auth_service = AuthService(db)
 
     try:
         return auth_service.authenticate_user(
-            user_data.email,
-            user_data.password,
-            user_data.remember_me,
+            username=user_data.email,
+            password=user_data.password,
+            remember_me=user_data.remember_me,
+            ip_address=(
+                request.client.host
+                if request.client
+                else None
+            ),
+            user_agent=request.headers.get("user-agent"),
         )
+
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=str(e),
             headers={"WWW-Authenticate": "Bearer"},
         )
+
 
 
 @auth_bp.get("/recovery-options")
@@ -129,6 +159,23 @@ async def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    now = datetime.utcnow()
+
+    active_session = db.query(UserSession).filter(
+        UserSession.user_id == user.id,
+        UserSession.session_token_hash == token_hash,
+        UserSession.revoked_at.is_(None),
+        UserSession.expires_at > now,
+    ).first()
+
+    if active_session is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session is no longer active. Sign in again.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
     from app.models.user import CustomerAccount
     account = db.get(CustomerAccount, user.customer_account_id)
     if not account or account.status != "active":
@@ -141,6 +188,116 @@ async def get_me(current_user=Depends(get_current_user)):
     """Return the authenticated user's current server-side profile."""
     return AuthService.user_response(current_user)
 
+
+@auth_bp.get("/sessions", response_model=list[UserSessionResponse])
+async def get_sessions(
+    request: Request,
+    current_user=Depends(get_current_user),
+    db=Depends(get_db),
+):
+    """List active sessions for the current user."""
+
+    token = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+    current_token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    now = datetime.utcnow()
+
+    sessions = (
+        db.query(UserSession)
+        .filter(
+            UserSession.user_id == current_user.id,
+            UserSession.revoked_at.is_(None),
+            UserSession.expires_at > now,
+        )
+        .order_by(UserSession.last_seen_at.desc())
+        .all()
+    )
+
+    return [
+        UserSessionResponse(
+            id=session.id,
+            device_name=session.device_name,
+            browser=session.browser,
+            ip_address=session.ip_address,
+            created_at=session.created_at,
+            last_seen_at=session.last_seen_at,
+            expires_at=session.expires_at,
+            is_current=session.session_token_hash == current_token_hash,
+        )
+        for session in sessions
+    ]
+
+@auth_bp.delete("/sessions/{session_id}")
+async def revoke_session(
+    session_id: int,
+    request: Request,
+    current_user=Depends(get_current_user),
+    db=Depends(get_db),
+):
+    """Revoke one session belonging to the current user."""
+
+    token = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+    current_token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+    session = (
+        db.query(UserSession)
+        .filter(
+            UserSession.id == session_id,
+            UserSession.user_id == current_user.id,
+            UserSession.revoked_at.is_(None),
+        )
+        .first()
+    )
+
+    if not session:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Session not found or already revoked.",
+        )
+
+    if session.session_token_hash == current_token_hash:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Use sign out to end your current session.",
+        )
+
+    session.revoked_at = datetime.utcnow()
+    db.commit()
+
+    return {"message": "Session revoked successfully."}
+
+
+@auth_bp.post("/sessions/revoke-others")
+async def revoke_other_sessions(
+    request: Request,
+    current_user=Depends(get_current_user),
+    db=Depends(get_db),
+):
+    """Revoke all other sessions while keeping the current one active."""
+
+    token = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
+    current_token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    now = datetime.utcnow()
+
+    sessions = (
+        db.query(UserSession)
+        .filter(
+            UserSession.user_id == current_user.id,
+            UserSession.revoked_at.is_(None),
+            UserSession.expires_at > now,
+            UserSession.session_token_hash != current_token_hash,
+        )
+        .all()
+    )
+
+    for session in sessions:
+        session.revoked_at = now
+
+    db.commit()
+
+    return {
+        "message": "Other sessions revoked successfully.",
+        "revoked_count": len(sessions),
+    }
 
 @auth_bp.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
 async def logout(current_user=Depends(get_current_user), db=Depends(get_db)):

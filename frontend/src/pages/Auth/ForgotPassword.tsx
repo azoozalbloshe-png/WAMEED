@@ -156,7 +156,7 @@ export default function ForgotPassword() {
               checked={method === id}
               onChange={() => changeMethod(id)}
             />
-            <Icon className="shrink-0 text-amber-400" size={22} />
+            <Icon className="shrink-0 text-[var(--brand-primary)]" size={22} />
             <span className="flex-1">
               <strong className="block text-sm">{name}</strong>
               <span className="text-xs auth-muted">{note}</span>

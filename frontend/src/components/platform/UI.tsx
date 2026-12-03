@@ -12,7 +12,8 @@ import {
   useRef,
   useState,
 } from "react";
-import { AlertCircle, Loader2, Search, X, type LucideIcon } from "lucide-react";
+import { createPortal } from "react-dom";
+import { AlertCircle, Loader2, Search, type LucideIcon } from "lucide-react";
 export const money = (n: number) =>
   "" +
   Number(n || 0).toLocaleString(numberLocale(), { maximumFractionDigits: 2 }) +
@@ -117,14 +118,16 @@ export function PageHead({
     <header className="page-heading flex flex-wrap items-center justify-between gap-4">
       <div className="page-heading-copy">
         <span className="page-heading-icon" aria-hidden="true">
-          <Icon strokeWidth={1.8} />
+          <span className="page-heading-icon-art">
+            <Icon size={22} strokeWidth={1.8} />
+          </span>
         </span>
-        <div className="min-w-0">
-          <h1 className="text-2xl font-black">{title}</h1>
-          {description && (
-            <p className="muted mt-2 text-sm leading-7">{description}</p>
-          )}
-        </div>
+        <h1 className="page-heading-title text-2xl font-black">{title}</h1>
+        {description && (
+          <p className="page-heading-description muted mt-2 text-sm leading-7">
+            {description}
+          </p>
+        )}
       </div>
       {children && <div className="page-heading-actions">{children}</div>}
     </header>
@@ -135,27 +138,38 @@ export function Modal({
   children,
   onClose,
   className = "",
+  closeOnBackdrop = false,
+  closeOnEscape = false,
 }: {
   title: string;
   children: ReactNode;
   onClose: () => void;
   className?: string;
+  closeOnBackdrop?: boolean;
+  closeOnEscape?: boolean;
 }) {
   useUiLanguage();
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
+  const escapeRef = useRef(closeOnEscape);
+  escapeRef.current = closeOnEscape;
+
   useEffect(() => {
     const old = document.activeElement as HTMLElement | null;
+
     const esc = (e: KeyboardEvent) => {
-      if (e.key === "Escape") closeRef.current();
+      if (e.key === "Escape" && escapeRef.current) closeRef.current();
+
       if (e.key === "Tab") {
         const a = Array.from(
           document.querySelectorAll<HTMLElement>(
             "[data-modal] button,[data-modal] input,[data-modal] select,[data-modal] textarea,[data-modal] a",
           ),
         ).filter((x) => !x.hasAttribute("disabled"));
-        const first = a[0],
-          last = a[a.length - 1];
+
+        const first = a[0];
+        const last = a[a.length - 1];
+
         if (e.shiftKey && document.activeElement === first) {
           e.preventDefault();
           last?.focus();
@@ -165,18 +179,21 @@ export function Modal({
         }
       }
     };
+
     document.addEventListener("keydown", esc);
     document.querySelector<HTMLElement>("[data-modal] button")?.focus();
+
     return () => {
       document.removeEventListener("keydown", esc);
       old?.focus();
     };
   }, []);
-  return (
+
+  return createPortal(
     <div
       className="modal-backdrop"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (closeOnBackdrop && e.target === e.currentTarget) onClose();
       }}
     >
       <section
@@ -188,13 +205,11 @@ export function Modal({
       >
         <header className="mb-5 flex items-center justify-between gap-3">
           <h2 className="text-lg font-black">{title}</h2>
-          <button className="btn" aria-label={tr("Close")} onClick={onClose}>
-            <X size={20} />
-          </button>
         </header>
         {children}
       </section>
-    </div>
+    </div>,
+    document.body,
   );
 }
 export class PageBoundary extends Component<

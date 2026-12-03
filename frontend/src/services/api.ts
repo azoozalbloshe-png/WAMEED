@@ -22,11 +22,11 @@ class ApiClient {
 
     // Add request interceptor to attach token
     this.client.interceptors.request.use((config) => {
-      const token =
-        localStorage.getItem("accessToken") ||
-        localStorage.getItem("access_token");
-
-      if (token) {
+const token =
+  sessionStorage.getItem("accessToken") ||
+  sessionStorage.getItem("access_token") ||
+  localStorage.getItem("accessToken") ||
+  localStorage.getItem("access_token");      if (token) {
         config.headers.Authorization = `Bearer ${token}`;
       }
 
@@ -57,11 +57,13 @@ class ApiClient {
           error.response?.status === 401 &&
           error.config?.headers?.Authorization
         ) {
-          localStorage.removeItem("accessToken");
-          localStorage.removeItem("access_token");
-          localStorage.removeItem("currentUser");
-          window.dispatchEvent(new Event("wameed:auth-invalid"));
-        }
+for (const storage of [localStorage, sessionStorage]) {
+  storage.removeItem("accessToken");
+  storage.removeItem("access_token");
+  storage.removeItem("currentUser");
+}
+
+window.dispatchEvent(new Event("wameed:auth-invalid"));        }
 
         return Promise.reject(error);
       },

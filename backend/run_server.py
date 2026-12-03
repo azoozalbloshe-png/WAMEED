@@ -1,7 +1,21 @@
-"""Start the real API with database-backed authentication."""
+"""Start Wameed API using the shared local development configuration."""
+import json
 import os
+from pathlib import Path
+
 import uvicorn
 
+
 if __name__ == "__main__":
-    os.chdir(os.path.dirname(os.path.abspath(__file__)))
-    uvicorn.run("app.main:app", host="127.0.0.1", port=int(os.getenv("PORT", "5002")))
+    backend_dir = Path(__file__).resolve().parent
+    root_dir = backend_dir.parent
+    config_path = root_dir / "dev.config.json"
+
+    with config_path.open(encoding="utf-8") as file:
+        config = json.load(file)
+
+    host = config["backend"]["host"]
+    port = int(config["backend"]["port"])
+
+    os.chdir(backend_dir)
+    uvicorn.run("app.main:app", host=host, port=port)

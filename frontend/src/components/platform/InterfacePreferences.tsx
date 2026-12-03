@@ -3,11 +3,10 @@ import { useLocation } from "react-router-dom";
 import { Check, ChevronDown, Globe, Moon, Palette, Sun } from "lucide-react";
 import { useLanguage } from "../../contexts/LanguageContext";
 import { useTheme } from "../../contexts/ThemeContext";
-import { colorThemes } from "../../contexts/colorThemes";
 
 export default function InterfacePreferences() {
   const { language, setLanguage, tr } = useLanguage();
-  const { theme, setTheme, colorTheme, setColorTheme } = useTheme();
+  const { theme, setTheme } = useTheme();
   const { pathname } = useLocation();
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -179,35 +178,6 @@ export default function InterfacePreferences() {
                 </span>
                 {theme === "dark" && <Check size={15} aria-hidden="true" />}
               </button>
-            </div>
-          </div>
-          <div role="group" aria-label={tr("Color theme")}>
-            <p className="preferences-label">
-              <Palette size={15} aria-hidden="true" />
-              {tr("Color theme")}
-            </p>
-            <div className="grid grid-cols-2 gap-2">
-              {colorThemes.map((preset) => (
-                <button
-                  key={preset.id}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={colorTheme === preset.id}
-                  className={`preferences-option ${preset.id === "wameed" && colorThemes.length % 2 === 1 ? "col-span-2" : ""}`}
-                  onClick={() => choose(() => setColorTheme(preset.id))}
-                >
-                  <span className="flex min-w-0 items-center gap-2">
-                    <span className="preferences-swatches" aria-hidden="true">
-                      <i style={{ background: preset.nav }} />
-                      <i style={{ background: preset.highlight }} />
-                    </span>
-                    {tr(preset.name)}
-                  </span>
-                  {colorTheme === preset.id && (
-                    <Check size={15} aria-hidden="true" />
-                  )}
-                </button>
-              ))}
             </div>
           </div>
         </div>

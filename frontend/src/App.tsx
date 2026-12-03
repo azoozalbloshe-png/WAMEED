@@ -17,6 +17,7 @@ const Dashboard = lazy(() => import("./pages/Dashboard"));
 const Login = lazy(() => import("./pages/Auth/Login"));
 const Register = lazy(() => import("./pages/Auth/Register"));const MeterCalculation = lazy(() => import("./pages/MeterCalculation"));
 const Properties = lazy(() => import("./pages/Properties"));
+const UnitsPage = lazy(() => import("./pages/Units"));
 const Developer = lazy(() => import("./pages/Developer"));
 const ResetPassword = lazy(() => import("./pages/Auth/ResetPassword"));
 const ForgotPassword = lazy(() => import("./pages/Auth/ForgotPassword"));
@@ -33,9 +34,11 @@ const ContractsPage = lazy(() =>
 );
 const PaymentsPage = lazy(() => import("./pages/PaymentsFinances"));
 const ReportsPage = lazy(() => import("./pages/ReportCenter"));
+const ActivityLogPage = lazy(() => import("./pages/ActivityLog"));
 const SettingsPage = lazy(() =>
   import("./pages/OperationsPages").then((m) => ({ default: m.SettingsPage })),
 );
+const SessionsPage = lazy(() => import("./pages/Sessions"));
 export function App() {
   return (
     <LanguageProvider>
@@ -52,7 +55,7 @@ export function App() {
                       element={
                         <ProtectedRoute>
                           <Layout>
-                            <EntityDetails kind="property" />
+                            <EntityDetails key="property" kind="property" />
                           </Layout>
                         </ProtectedRoute>
                       }
@@ -69,11 +72,21 @@ export function App() {
                       }
                     />                
              <Route
+               path="/units"
+               element={
+                 <ProtectedRoute>
+                   <Layout>
+                     <UnitsPage />
+                   </Layout>
+                 </ProtectedRoute>
+               }
+             />
+             <Route
                     path="/units/:id"
                     element={
                       <ProtectedRoute>
                         <Layout>
-                          <EntityDetails kind="unit" />
+                          <EntityDetails key="unit" kind="unit" />
                         </Layout>
                       </ProtectedRoute>
                     }
@@ -83,7 +96,7 @@ export function App() {
                     element={
                       <ProtectedRoute>
                         <Layout>
-                          <EntityDetails kind="tenant" />
+                          <EntityDetails key="tenant" kind="tenant" />
                         </Layout>
                       </ProtectedRoute>
                     }
@@ -93,12 +106,13 @@ export function App() {
                     element={
                       <ProtectedRoute>
                         <Layout>
-                          <EntityDetails kind="contract" />
+                          <EntityDetails key="contract" kind="contract" />
                         </Layout>
                       </ProtectedRoute>
                     }
                   />
                   <Route path="/alerts" element={<ProtectedRoute><Layout><AlertsPage /></Layout></ProtectedRoute>} />
+                  <Route path="/calendar" element={<Navigate to="/" replace />} />
                   <Route
                     path="/maintenance"
                     element={
@@ -188,11 +202,31 @@ export function App() {
                     }
                   />
                   <Route
+                    path="/reports/activity"
+                    element={
+                      <ProtectedRoute>
+                        <Layout>
+                          <ActivityLogPage />
+                        </Layout>
+                      </ProtectedRoute>
+                    }
+                  />
+                  <Route
                     path="/reports"
                     element={
                       <ProtectedRoute>
                         <Layout>
                           <ReportsPage />
+                        </Layout>
+                      </ProtectedRoute>
+                    }
+                  />
+                  <Route
+                    path="/sessions"
+                    element={
+                      <ProtectedRoute>
+                        <Layout>
+                          <SessionsPage />
                         </Layout>
                       </ProtectedRoute>
                     }

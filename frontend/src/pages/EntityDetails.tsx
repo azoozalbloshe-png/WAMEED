@@ -11,9 +11,10 @@ import LocalizedInput from "../components/platform/LocalizedInput";
 import { useLanguage as useUiLanguage } from "../contexts/LanguageContext";
 import { tr, direction } from "../i18n/runtime";
 import { FormEvent, useEffect, useState } from "react";
-import { Link, useParams, useNavigate } from "react-router-dom";
+import { Link, useParams, useNavigate, useLocation } from "react-router-dom";
 import { ArrowLeft, Building2, Save } from "lucide-react";
 import { platform, base } from "../services/platform";
+import { realEstateService } from "../services/realEstateService";
 import api from "../services/api";
 import {
   useData,
@@ -28,7 +29,7 @@ import {
 } from "../components/platform/UI";
 import Attachments from "../components/platform/Attachments";
 import { usePermissions } from "../contexts/PermissionsContext";
-const link = "text-sm font-bold text-emerald-700 underline underline-offset-4";
+const link = "text-sm font-bold text-[var(--brand-link)] underline underline-offset-4";
 const statuses: Record<string, string> = {
   get active() {
     return tr("Active");
@@ -96,7 +97,7 @@ function ContractList({ rows }: { rows: any[] }) {
               <td className="p-3">{statuses[c.status] || c.status}</td>
               <td className="p-3">
                 {c.unit_id ? (
-                  <Link to={`/units/${c.unit_id}`} className={link}>
+                  <Link to={`/units/${c.unit_id}`} state={{ from: location.pathname + location.search }} className={link}>
                     {" "}
                     {tr("View unit")}{" "}
                   </Link>
@@ -127,12 +128,25 @@ export default function EntityDetails({
     refresh,
   } = useData(() => platform[kind](id), [kind, id]);
   const navigate = useNavigate();
+  const location = useLocation();
   const [showArchivedUnits, setShowArchivedUnits] = useState(false);
+  const [propertyUnits, setPropertyUnits] = useState<any[]>([]);
+  const [propertyUnitsTotal, setPropertyUnitsTotal] = useState(0);
+  const [propertyUnitsPage, setPropertyUnitsPage] = useState(1);
+  const [propertyUnitsLoading, setPropertyUnitsLoading] = useState(false);
+  const [propertyUnitsError, setPropertyUnitsError] = useState("");
+  const [propertyUnitsRefresh, setPropertyUnitsRefresh] = useState(0);
+
+
+  const [activePropertySection, setActivePropertySection] =
+    useState("property-overview");
+  const [activeContractTab, setActiveContractTab] = useState("installments");
   const { can } = usePermissions();
   const [message, setMessage] = useState(""),
     [failure, setFailure] = useState(""),
     [busy, setBusy] = useState(false),
     [open, setOpen] = useState(false),
+    [unitStep, setUnitStep] = useState(1),
     [unit, setUnit] = useState({
       number: "",
       floor: "",
@@ -149,6 +163,54 @@ export default function EntityDetails({
     [editing, setEditing] = useState(false),
     [propertyForm, setPropertyForm] = useState<any>({});
   useEffect(() => {
+    if (kind !== "property" || activePropertySection !== "property-units") {
+      return;
+    }
+
+    let active = true;
+    setPropertyUnitsLoading(true);
+    setPropertyUnitsError("");
+
+    realEstateService
+      .getUnitsPage({
+        skip: (propertyUnitsPage - 1) * 50,
+        limit: 50,
+        property_id: Number(id),
+        archived_only: showArchivedUnits,
+      })
+      .then((result) => {
+        if (!active) return;
+        setPropertyUnits(result.items);
+        setPropertyUnitsTotal(result.total);
+      })
+      .catch((e) => {
+        if (!active) return;
+        setPropertyUnits([]);
+        setPropertyUnitsTotal(0);
+        setPropertyUnitsError(
+          e?.response?.data?.detail || tr("Unable to load units."),
+        );
+      })
+      .finally(() => {
+        if (active) setPropertyUnitsLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [
+    kind,
+    id,
+    activePropertySection,
+    propertyUnitsPage,
+    showArchivedUnits,
+    propertyUnitsRefresh,
+  ]);
+
+
+  useEffect(() => {
+    setActivePropertySection("property-overview");
+    setActiveContractTab("installments");
     setMessage("");
     setFailure("");
     setOpen(false);
@@ -184,12 +246,151 @@ export default function EntityDetails({
         total_units: d.total_units,
       });
   }, [d, kind]);
-  async function action(fn: () => Promise<unknown>, success: string) {
+
+
+
+  function resetUnitForm() {
+
+
+
+    setUnitStep(1);
+
+
+
+    setFailure("");
+
+
+
+    if (kind === "property") {
+
+
+
+      setUnit({
+
+
+
+        number: "",
+
+
+
+        floor: "",
+
+
+
+        description: "",
+
+
+
+        status: "available",
+
+
+
+      });
+
+
+
+    } else if (kind === "unit" && d) {
+
+
+
+      setUnit({
+
+
+
+        number: d.number,
+
+
+
+        floor: d.floor || "",
+
+
+
+        description: d.description || "",
+
+
+
+        status: d.status === "occupied" ? "available" : d.status,
+
+
+
+      });
+
+
+
+    }
+
+
+
+  }
+
+
+
+
+
+
+
+  function resetRenewalForm() {
+
+
+
+    setRenewal({
+
+
+
+      start_date: "",
+
+
+
+      end_date: "",
+
+
+
+      monthly_rent: String(d?.monthly_rent ?? ""),
+
+
+
+    });
+
+
+
+    setFailure("");
+
+
+
+  }
+
+
+
+
+
+
+
+  async function action(
+
+
+
+    fn: () => Promise<unknown>,
+
+
+
+    success: string,
+
+
+
+    onSuccess?: () => void,
+
+
+
+  ) {
     setBusy(true);
     setFailure("");
     setMessage("");
     try {
       await fn();
+      onSuccess?.();
+      if (kind === "property") {
+        setPropertyUnitsRefresh((value) => value + 1);
+      }
       setMessage(success);
       setOpen(false);
       setEditing(false);
@@ -211,23 +412,52 @@ export default function EntityDetails({
         </button>
       </div>
     );
+
+  const contractStart = kind === "contract" ? new Date(`${String(d.start_date).slice(0, 10)}T00:00:00`) : null;
+  const contractEnd = kind === "contract" ? new Date(`${String(d.end_date).slice(0, 10)}T00:00:00`) : null;
+  const contractToday = new Date();
+  contractToday.setHours(0, 0, 0, 0);
+  const contractTotalDays = contractStart && contractEnd
+    ? Math.max(1, Math.ceil((contractEnd.getTime() - contractStart.getTime()) / 86400000))
+    : 1;
+  const contractElapsedDays = contractStart
+    ? Math.max(0, Math.min(contractTotalDays, Math.floor((contractToday.getTime() - contractStart.getTime()) / 86400000)))
+    : 0;
+  const contractProgress = Math.round((contractElapsedDays / contractTotalDays) * 100);
+  const contractRemaining = contractEnd
+    ? Math.max(0, Math.ceil((contractEnd.getTime() - contractToday.getTime()) / 86400000))
+    : 0;
+  const showContractProgress = kind === "contract" &&
+    d.status === "active" &&
+    contractStart && contractEnd &&
+    !Number.isNaN(contractStart.getTime()) &&
+    !Number.isNaN(contractEnd.getTime()) &&
+    contractEnd >= contractStart;
+
   return (
     <div className="quiet-record-detail mx-auto max-w-7xl space-y-6" dir={direction()}>
       <Link
         className="btn"
         to={
-          kind === "property"
-            ? "/properties"
-            : kind === "unit"
-              ? `/properties/${d.property_id}`
-              : kind === "tenant"
-                ? "/tenants"
-                : "/contracts"
-        }
+         kind === "unit"
+           ? (
+               typeof location.state?.from === "string" &&
+               location.state.from.startsWith("/") &&
+               !location.state.from.startsWith("//")
+                 ? location.state.from
+                 : "/units"
+             )
+           : kind === "property"
+             ? "/properties"
+             : kind === "tenant"
+               ? "/tenants"
+               : "/contracts"
+       }
       >
         <ArrowLeft size={17} />
         {tr("Back")}{" "}
       </Link>
+      {kind !== "contract" && (
       <PageHead
         icon={
           kind === "property"
@@ -253,11 +483,19 @@ export default function EntityDetails({
               tr("Location not specified")
             : kind === "unit"
               ? d.property_name
-              : kind === "contract"
-                ? `${d.tenant_name} · ${d.property_name}`
-                : tr("Tenant profile and linked contracts")
+              : tr("Tenant profile and linked contracts")
         }
       >
+        {kind === "property" &&
+          !d.archived_at &&
+          can("contracts", "create") && (
+            <Link
+              className="btn btn-primary"
+              to={`/contracts?action=create&property_id=${id}`}
+            >
+              {tr("Lease a unit")}
+            </Link>
+          )}
         {(kind === "property" || kind === "unit") && (
           <RecordLifecycleActions
             compact={kind === "property"}
@@ -265,7 +503,12 @@ export default function EntityDetails({
             id={Number(id)}
             name={kind === "property" ? d.name : tr("Unit") + " " + d.number}
             archived={!!d.archived_at}
-            onChanged={refresh}
+            onChanged={() => {
+              refresh();
+              if (kind === "property") {
+                setPropertyUnitsRefresh((value) => value + 1);
+              }
+            }}
             onDeleted={() =>
               navigate(
                 kind === "property"
@@ -276,6 +519,7 @@ export default function EntityDetails({
           />
         )}
       </PageHead>
+      )}
       {d.archived_at && (
         <p role="status" className="panel p-4 text-sm">
           {tr("Archived record. Its linked history is preserved.")}
@@ -285,7 +529,40 @@ export default function EntityDetails({
       <Notice message={failure} error />
       {kind === "property" && (
         <>
-          <section className="panel space-y-4 p-5">
+          <nav
+            aria-label={tr("Property sections")}
+            className="property-section-nav panel flex flex-wrap gap-2 p-3"
+          >
+            <button type="button" className={`btn ${activePropertySection === "property-overview" ? "btn-primary" : ""}`} aria-pressed={activePropertySection === "property-overview"} onClick={() => setActivePropertySection("property-overview")}>
+              {tr("Property details")}
+            </button>
+            <button type="button" className={`btn ${activePropertySection === "property-units" ? "btn-primary" : ""}`} aria-pressed={activePropertySection === "property-units"} onClick={() => setActivePropertySection("property-units")}>
+              {tr("Units")}
+            </button>
+            {can("tenants") && (
+              <button type="button" className={`btn ${activePropertySection === "property-tenants" ? "btn-primary" : ""}`} aria-pressed={activePropertySection === "property-tenants"} onClick={() => setActivePropertySection("property-tenants")}>
+                {tr("Tenants")}
+              </button>
+            )}
+            {can("contracts") && (
+              <button type="button" className={`btn ${activePropertySection === "property-contracts" ? "btn-primary" : ""}`} aria-pressed={activePropertySection === "property-contracts"} onClick={() => setActivePropertySection("property-contracts")}>
+                {tr("Linked contracts")}
+              </button>
+            )}
+            {d.finance && (
+              <button type="button" className={`btn ${activePropertySection === "property-finance" ? "btn-primary" : ""}`} aria-pressed={activePropertySection === "property-finance"} onClick={() => setActivePropertySection("property-finance")}>
+                {tr("Financial performance through today")}
+              </button>
+            )}
+            {can("meters") && (
+              <button type="button" className={`btn ${activePropertySection === "property-meters" ? "btn-primary" : ""}`} aria-pressed={activePropertySection === "property-meters"} onClick={() => setActivePropertySection("property-meters")}>
+                {tr("Property meters")}
+              </button>
+            )}
+          </nav>
+
+          {activePropertySection === "property-overview" && (
+          <section id="property-overview" className="panel space-y-4 p-5">
             <div className="flex items-center justify-between gap-3">
               <h2 className="font-black">{tr("Property details")}</h2>
               {can("properties", "update") && (
@@ -324,7 +601,7 @@ export default function EntityDetails({
                       required={key === "name"}
                       className="field"
                       type={key === "total_units" ? "number" : "text"}
-                      min={key === "total_units" ? d.units.length : undefined}
+                      min={key === "total_units" ? (d.active_units_count ?? 0) : undefined}
                       value={propertyForm[key] ?? ""}
                       onChange={(e) =>
                         setPropertyForm({
@@ -349,23 +626,19 @@ export default function EntityDetails({
                 [tr("Total units"), d.total_units],
                 [
                   tr("Detailed units"),
-                  d.units.filter((u: any) => !u.archived_at).length,
+                  (d.unit_counts?.total ?? d.active_units_count ?? 0),
                 ],
                 [
                   tr("Occupied by a linked contract"),
-                  d.units.filter(
-                    (u: any) => !u.archived_at && u.status === "occupied",
-                  ).length,
+                  (d.unit_counts?.occupied ?? 0),
                 ],
                 [
                   tr("Confirmed vacant"),
-                  d.units.filter(
-                    (u: any) => !u.archived_at && u.status === "available",
-                  ).length,
+                  (d.unit_counts?.available ?? 0),
                 ],
               ].map(([label, value]) => (
                 <div
-                  className="rounded-xl bg-emerald-500/5 p-4"
+                  className="rounded-xl bg-[var(--brand-soft)] p-4"
                   key={label as string}
                 >
                   <p className="muted text-xs">{label}</p>
@@ -394,7 +667,9 @@ export default function EntityDetails({
               </div>
             </details>
           </section>
-          <section className="panel p-5">
+          )}
+          {activePropertySection === "property-units" && (
+          <section id="property-units" className="panel p-5">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
               <h2 className="font-black">{tr("Units")}</h2>
               {!d.archived_at && can("properties", "create") && (
@@ -405,7 +680,8 @@ export default function EntityDetails({
                       floor: "",
                       description: "",
                       status: "available",
-                    });
+                                       });
+                                       setUnitStep(1);
                     setOpen(true);
                   }}
                 >
@@ -416,22 +692,40 @@ export default function EntityDetails({
             <button
               className="mb-2 inline-flex min-h-11 items-center text-xs font-bold muted"
               aria-pressed={showArchivedUnits}
-              onClick={() => setShowArchivedUnits(!showArchivedUnits)}
+              onClick={() => {
+                setShowArchivedUnits(!showArchivedUnits);
+                setPropertyUnitsPage(1);
+              }}
             >
               {tr(
                 showArchivedUnits ? "Show active units" : "Show archived units",
               )}
             </button>
-            {d.units.filter((u: any) => !!u.archived_at === showArchivedUnits)
-              .length ? (
-              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {d.units
-                  .filter((u: any) => !!u.archived_at === showArchivedUnits)
-                  .map((u: any) => (
+
+            {propertyUnitsLoading ? (
+              <div className="py-10 text-center text-sm muted">
+                {tr("Loading...")}
+              </div>
+            ) : propertyUnitsError ? (
+              <div className="space-y-3 py-4">
+                <Notice message={propertyUnitsError} error />
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => setPropertyUnitsRefresh((value) => value + 1)}
+                >
+                  {tr("Retry")}
+                </button>
+              </div>
+            ) : propertyUnits.length > 0 ? (
+              <>
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {propertyUnits.map((u: any) => (
                     <Link
-                      className="panel space-y-2 p-4 hover:border-emerald-500"
+                      className="panel space-y-2 p-4 hover:border-[var(--brand-primary)]"
                       key={u.id}
                       to={`/units/${u.id}`}
+                      state={{ from: location.pathname + location.search }}
                     >
                       <Building2 size={21} />
                       <h3 className="font-bold">
@@ -439,25 +733,68 @@ export default function EntityDetails({
                       </h3>
                       <p className="text-xs muted">
                         {statuses[u.status]}
-                        {u.floor ? "" + tr(" \u00B7 Floor ") + u.floor : ""}
+                        {u.floor ? "" + tr(" · Floor ") + u.floor : ""}
                       </p>
                       {u.tenant && <p className="text-xs">{u.tenant}</p>}
                     </Link>
                   ))}
-              </div>
+                </div>
+
+                {(() => {
+                  const totalPages = Math.max(
+                    1,
+                    Math.ceil(propertyUnitsTotal / 50),
+                  );
+                  return (
+                    <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--wameed-border)] pt-4">
+                      <p className="text-sm muted tabular-nums">
+                        {tr("Page {page} of {pages}")
+                          .replace("{page}", String(propertyUnitsPage))
+                          .replace("{pages}", String(totalPages))}
+                        <span className="mx-2">·</span>
+                        {propertyUnitsTotal.toLocaleString()}
+                      </p>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          className="btn"
+                          disabled={propertyUnitsPage <= 1}
+                          onClick={() =>
+                            setPropertyUnitsPage((page) => Math.max(1, page - 1))
+                          }
+                        >
+                          {tr("Previous")}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn"
+                          disabled={propertyUnitsPage >= totalPages}
+                          onClick={() =>
+                            setPropertyUnitsPage((page) =>
+                              Math.min(totalPages, page + 1),
+                            )
+                          }
+                        >
+                          {tr("Next")}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
+              </>
             ) : (
               <Empty>
-                {" "}
                 {tr(
                   showArchivedUnits
                     ? "No archived units."
                     : "No detailed units yet. Enter the actual unit numbers, then link their contracts.",
-                )}{" "}
+                )}
               </Empty>
             )}
           </section>
-          {d.finance && (
-            <details className="panel property-secondary p-5">
+          )}
+          {d.finance && activePropertySection === "property-finance" && (
+            <details open id="property-finance" className="panel property-secondary p-5">
               <summary className="cursor-pointer font-black">
                 {tr("Financial performance through today")}
               </summary>
@@ -497,8 +834,8 @@ export default function EntityDetails({
               </div>
             </details>
           )}
-          {can("tenants") && (
-            <details className="panel property-secondary p-5">
+          {can("tenants") && activePropertySection === "property-tenants" && (
+            <details open id="property-tenants" className="panel property-secondary p-5">
               <summary className="cursor-pointer font-black">
                 {tr("Tenants")}{" "}
                 <span className="muted text-sm font-normal">
@@ -523,8 +860,8 @@ export default function EntityDetails({
               </div>
             </details>
           )}
-          {can("contracts") && (
-            <details className="panel property-secondary p-5">
+          {can("contracts") && activePropertySection === "property-contracts" && (
+            <details open className="panel property-secondary p-5">
               <summary className="cursor-pointer font-black">
                 {tr("Linked contracts")}{" "}
                 <span className="muted text-sm font-normal">
@@ -536,8 +873,8 @@ export default function EntityDetails({
               </div>
             </details>
           )}
-          {can("meters") && (
-            <details className="panel property-secondary p-5">
+          {can("meters") && activePropertySection === "property-meters" && (
+            <details open id="property-meters" className="panel property-secondary p-5">
               <summary className="cursor-pointer font-black">
                 {tr("Property meters")}{" "}
                 <span className="muted text-sm font-normal">
@@ -604,6 +941,14 @@ export default function EntityDetails({
                 {tr("Current contract")}{" "}
               </Link>
             )}
+            {!d.archived_at && can("contracts", "create") && (
+              <Link
+                className="btn btn-primary"
+                to={`/contracts?action=create&property_id=${d.property_id}&unit_id=${id}`}
+              >
+                {tr("Rent unit")}
+              </Link>
+            )}
             {can("properties", "update") && (
               <button className="btn" onClick={() => setOpen(true)}>
                 {" "}
@@ -667,10 +1012,65 @@ export default function EntityDetails({
             <p>
               {tr("Email:")} {d.email || tr("Not registered")}
             </p>
-            <Link className={link} to={`/properties/${d.property_id}`}>
-              {" "}
-              {tr("View property")}{" "}
-            </Link>
+            {(() => {
+              const linked = (d.contracts || []).reduce(
+                (items: any[], contract: any) => {
+                  if (
+                    contract.property_id &&
+                    !items.some(
+                      (item) =>
+                        String(item.id) === String(contract.property_id)
+                    )
+                  ) {
+                    items.push({
+                      id: contract.property_id,
+                      name:
+                        contract.property_name || tr("View property"),
+                    });
+                  }
+                  return items;
+                },
+                [],
+              );
+
+              if (
+                d.property_id &&
+                !linked.some(
+                  (item: any) => String(item.id) === String(d.property_id)
+                )
+              ) {
+                linked.push({
+                  id: d.property_id,
+                  name: tr("View property"),
+                });
+              }
+
+              return linked.length ? (
+                <div className="flex flex-wrap gap-3">
+                  {linked.map((item: any) => (
+                    <Link
+                      key={item.id}
+                      className={link}
+                      to={`/properties/${item.id}`}
+                    >
+                      {item.name}
+                    </Link>
+                  ))}
+                </div>
+              ) : (
+                <p className="muted text-sm">
+                  {tr("Without linked property")}
+                </p>
+              );
+            })()}
+            {can("contracts", "create") && (
+              <Link
+                className="btn btn-primary w-fit"
+                to={`/contracts?action=create&tenant_id=${id}`}
+              >
+                {tr("Create contract")}
+              </Link>
+            )}
           </section>
           <section className="panel p-5">
             <h2 className="mb-4 font-black">{tr("Contracts")}</h2>
@@ -679,28 +1079,73 @@ export default function EntityDetails({
         </>
       )}
       {kind === "contract" && (
-        <>
-          <section className="panel space-y-4 p-5">
-            <div className="flex flex-wrap gap-3">
-              <Link className="btn" to={`/properties/${d.property_id}`}>
-                {" "}
-                {tr("Property:")} {d.property_name}
+        <div className="contract-detail-workspace space-y-5">
+<section id="contract-overview" className="panel contract-detail-overview space-y-4 p-5">
+            <div className="contract-summary-heading">
+              <div className="contract-summary-title">
+                <span>{tr("Contract")} #{d.id}</span>
+                <h2>{tr("Contract overview")}</h2>
+              </div>
+              <span className="contract-summary-status">
+                <span className="contract-summary-status-dot" />
+                {statuses[d.status] || d.status}
+              </span>
+            </div>
+
+            <div className="contract-detail-parties">
+              <Link className="contract-detail-entity" to={`/tenants/${d.tenant_id}`}>
+                <span>{tr("Tenant")}</span>
+                <strong>{d.tenant_name}</strong>
               </Link>
-              <Link className="btn" to={`/tenants/${d.tenant_id}`}>
-                {" "}
-                {tr("Tenant:")} {d.tenant_name}
+              <Link className="contract-detail-entity" to={`/properties/${d.property_id}`}>
+                <span>{tr("Property")}</span>
+                <strong>{d.property_name}</strong>
               </Link>
               {d.unit_id && (
-                <Link className="btn" to={`/units/${d.unit_id}`}>
-                  {" "}
-                  {tr("Linked unit")}{" "}
+                <Link className="contract-detail-entity" to={`/units/${d.unit_id}`} state={{ from: location.pathname + location.search }}>
+                  <span>{tr("Unit")}</span>
+                  <strong>{tr("View unit")}</strong>
                 </Link>
               )}
             </div>
-            <p className="text-sm">
-              {day(d.start_date)} — {day(d.end_date)} · {statuses[d.status]} ·{" "}
-              {money(d.monthly_rent)} {tr("per month")}{" "}
-            </p>
+            <div className="contract-detail-rent">
+              <span>{tr("Monthly rent")}</span>
+              <strong>{money(d.monthly_rent)}</strong>
+              <small>{tr("per month")}</small>
+            </div>
+            <div className="contract-detail-timeline">
+              <div className="contract-detail-timeline-dates">
+                <div>
+                  <span>{tr("Start date")}</span>
+                  <strong>{day(d.start_date)}</strong>
+                </div>
+                <div>
+                  <span>{tr("End date")}</span>
+                  <strong>{day(d.end_date)}</strong>
+                </div>
+              </div>
+              {showContractProgress && (
+                <>
+                  <div className="contract-detail-progress-heading">
+                    <span>{tr("Contract progress")}</span>
+                    <strong>{contractProgress}%</strong>
+                  </div>
+                  <div
+                    className="contract-detail-progress-track"
+                    role="progressbar"
+                    aria-valuenow={contractProgress}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-label={tr("Contract progress")}
+                  >
+                    <span style={{ width: `${contractProgress}%` }} />
+                  </div>
+                  <p>{contractRemaining === 0
+                    ? tr("Ends today")
+                    : tr("Days remaining: {days}").replace("{days}", String(contractRemaining))}
+                  </p>
+                </>
+              )}            </div>
             {d.notes && <p className="muted text-sm">{d.notes}</p>}
             {can("contracts", "update") && (
               <QuietSection title={tr("Link unit")} initialOpen={!d.unit_id}>
@@ -742,7 +1187,39 @@ export default function EntityDetails({
               </QuietSection>
             )}
           </section>
-          <section className="panel p-5">
+          <div className="contract-detail-tabs" role="tablist" aria-label={tr("Contract sections")}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeContractTab === "installments"}
+              className={activeContractTab === "installments" ? "active" : ""}
+              onClick={() => setActiveContractTab("installments")}
+            >
+              {tr("Outstanding contractual installments")}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeContractTab === "collections"}
+              className={activeContractTab === "collections" ? "active" : ""}
+              onClick={() => setActiveContractTab("collections")}
+            >
+              {tr("Recorded collections")}
+            </button>
+            {can("contracts", "create") && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeContractTab === "renewal"}
+                className={activeContractTab === "renewal" ? "active" : ""}
+                onClick={() => setActiveContractTab("renewal")}
+              >
+                {tr("Renew contract")}
+              </button>
+            )}
+          </div>
+          {activeContractTab === "installments" && (
+          <section id="contract-payments" className="contract-detail-section">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
               <h2 className="font-black">
                 {" "}
@@ -760,7 +1237,7 @@ export default function EntityDetails({
               )}{" "}
             </p>
             {d.dues.length ? (
-              <div className="overflow-x-auto">
+              <div className="contract-installments-table overflow-x-auto">
                 <table className="w-full text-start text-sm">
                   <thead>
                     <tr>
@@ -770,22 +1247,23 @@ export default function EntityDetails({
                         tr("Outstanding"),
                         tr("Status"),
                       ].map((x) => (
-                        <th className="p-3" key={x}>
-                          {x}
-                        </th>
+                        <th key={x}>{x}</th>
                       ))}
                     </tr>
                   </thead>
                   <tbody>
                     {d.dues.map((v: any) => (
-                      <tr key={v.due_date} className="border-t">
-                        <td className="p-3">{day(v.due_date)}</td>
-                        <td className="p-3">{money(v.amount)}</td>
-                        <td className="p-3">{money(v.outstanding)}</td>
-                        <td className="p-3">
-                          {v.overdue
-                            ? tr("Overdue")
-                            : tr("Upcoming / due today")}
+                      <tr key={v.due_date}>
+                        <td className="contract-due-date">{day(v.due_date)}</td>
+                        <td>{money(v.amount)}</td>
+                        <td className="contract-outstanding">{money(v.outstanding)}</td>
+                        <td>
+                          <span className={`contract-due-status ${v.overdue ? "is-overdue" : "is-upcoming"}`}>
+                            <span className="contract-status-dot" />
+                            {v.overdue
+                              ? tr("Overdue")
+                              : tr("Upcoming / due today")}
+                          </span>
                         </td>
                       </tr>
                     ))}
@@ -796,20 +1274,34 @@ export default function EntityDetails({
               <Empty>{tr("No outstanding installments are available.")}</Empty>
             )}
           </section>
-          <QuietSection title={tr("Recorded collections")}>
-            {d.payments.map((p: any) => (
-              <p className="border-b py-3 text-sm" key={p.id}>
-                {day(p.paid_at)} · {money(p.amount)}
-              </p>
-            ))}
-            {!d.payments.length && (
-              <p className="text-sm muted">
-                {tr("No collections are available.")}
-              </p>
-            )}
-          </QuietSection>
-          {can("contracts", "create") && (
-            <QuietSection title={tr("Renew contract")}>
+          )}
+          {activeContractTab === "collections" && (
+          <section id="contract-collections" className="contract-detail-section">
+            <h2 className="mb-2 font-black">{tr("Recorded collections")}</h2>
+            <div className="contract-collections-list">
+              {d.payments.map((p: any) => (
+                <div className="contract-collection-row" key={p.id}>
+                  <div className="contract-collection-date">
+                    <span className="contract-collection-icon">↗</span>
+                    <span>{day(p.paid_at)}</span>
+                  </div>
+                  <strong className="contract-collection-amount">
+                    {money(p.amount)}
+                  </strong>
+                </div>
+              ))}
+              {!d.payments.length && (
+                <div className="contract-empty-state">
+                  <span className="contract-empty-icon">↗</span>
+                  <p>{tr("No collections are available.")}</p>
+                </div>
+              )}
+            </div>
+          </section>
+          )}
+          {activeContractTab === "renewal" && can("contracts", "create") && (
+            <section id="contract-renewal" className="contract-detail-section">
+              <h2 className="font-black">{tr("Renew contract")}</h2>
               <p className="muted my-3 text-xs leading-7">
                 {" "}
                 {tr(
@@ -849,9 +1341,9 @@ export default function EntityDetails({
                   {tr("Review renewal")}{" "}
                 </button>
               </form>
-            </QuietSection>
+            </section>
           )}
-        </>
+        </div>
       )}
       {open && (
         <Modal
@@ -862,7 +1354,13 @@ export default function EntityDetails({
                 ? tr("Add unit")
                 : tr("Edit unit")
           }
-          onClose={() => setOpen(false)}
+          onClose={() => {
+            if (!busy) {
+              if (kind === "contract") resetRenewalForm();
+              else resetUnitForm();
+              setOpen(false);
+            }
+          }}
         >
           {kind === "contract" ? (
             <div className="space-y-4">
@@ -872,72 +1370,154 @@ export default function EntityDetails({
                 {renewal.end_date} {tr("at a monthly rent of")}{" "}
                 {money(Number(renewal.monthly_rent))} {tr("?")}{" "}
               </p>
-              <button
-                className="btn btn-primary"
-                disabled={busy}
-                onClick={() =>
-                  void action(
-                    () =>
-                      api.post(`${base}/contracts/${id}/renew`, {
-                        ...renewal,
-                        monthly_rent: Number(renewal.monthly_rent),
-                      }),
-                    tr("Renewal saved as a new contract"),
-                  )
-                }
-              >
-                {" "}
-                {tr("Confirm renewal")}{" "}
-              </button>
+              <div className="flex flex-wrap justify-end gap-2">
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={busy}
+                  onClick={() => {
+                    if (kind === "contract") resetRenewalForm();
+                    else resetUnitForm();
+                    setOpen(false);
+                  }}
+                >
+                  {tr("Cancel")}
+                </button>
+                <button
+                  className="btn btn-primary"
+                  disabled={busy}
+                  onClick={() =>
+                    void action(
+                      () =>
+                        api.post(`${base}/contracts/${id}/renew`, {
+                          ...renewal,
+                          monthly_rent: Number(renewal.monthly_rent),
+                        }),
+                      tr("Renewal saved as a new contract"),
+                    resetRenewalForm,
+                    )
+                  }
+                >
+                  {" "}
+                  {tr("Confirm renewal")}{" "}
+                </button>
+              </div>
             </div>
           ) : (
             <form
               className="space-y-4"
               onSubmit={(e) => {
                 e.preventDefault();
+
+                if (kind === "property" && unitStep === 1) {
+                  const form = e.currentTarget;
+                  if (!form.checkValidity()) {
+                    form.reportValidity();
+                    return;
+                  }
+                  setUnitStep(2);
+                  return;
+                }
+
                 void action(
                   () =>
                     kind === "property"
                       ? api.post(`${base}/properties/${id}/units`, unit)
                       : api.put(`${base}/units/${id}`, unit),
                   kind === "property" ? tr("Unit added") : tr("Unit saved"),
-                );
+                resetUnitForm,
+                  );
               }}
             >
-              {[
-                ["number", tr("Unit number")],
-                ["floor", tr("Floor")],
-                ["description", tr("Description")],
-              ].map(([key, label]) => (
-                <label key={key} className="block text-sm">
-                  {label}
-                  <input
-                    required={key === "number"}
+              {kind === "property" && (
+                <div className="space-y-2">
+                  <div className="flex justify-between text-xs font-semibold">
+                    <span>{tr("Step")} {unitStep} / 2</span>
+                    <span>{unitStep === 1 ? "50%" : "100%"}</span>
+                  </div>
+                  <div className="h-1.5 overflow-hidden rounded-full bg-gray-200">
+                    <div
+                      className="h-full rounded-full bg-[var(--wameed-primary)] transition-all"
+                      style={{ width: unitStep === 1 ? "50%" : "100%" }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {(kind !== "property" || unitStep === 1) && (
+                <>
+                  <h3 className="font-bold">{tr("Unit information")}</h3>
+                  {[
+                    ["number", tr("Unit number")],
+                    ["floor", tr("Floor")],
+                    ["description", tr("Description")],
+                  ].map(([key, label]) => (
+                    <label key={key} className="block text-sm">
+                      {label}
+                      <input
+                        required={key === "number"}
+                        className="field"
+                        value={(unit as any)[key]}
+                        onChange={(e) =>
+                          setUnit({ ...unit, [key]: e.target.value })
+                        }
+                      />
+                    </label>
+                  ))}
+                </>
+              )}
+
+              {kind === "property" && unitStep === 2 && (
+                <>
+                  <h3 className="font-bold">{tr("Review")}</h3>
+                  <div className="space-y-3 rounded-xl border p-4 text-sm">
+                    <p>{tr("Unit number")}: <strong>{unit.number}</strong></p>
+                    <p>{tr("Floor")}: <strong>{unit.floor || "—"}</strong></p>
+                    <p>{tr("Description")}: <strong>{unit.description || "—"}</strong></p>
+                  </div>
+                </>
+              )}
+
+              {(kind !== "property" || unitStep === 2) && (
+                <label className="block text-sm">
+                  {tr("Status without an active contract")}
+                  <select
                     className="field"
-                    value={(unit as any)[key]}
+                    value={unit.status}
                     onChange={(e) =>
-                      setUnit({ ...unit, [key]: e.target.value })
+                      setUnit({ ...unit, status: e.target.value })
                     }
-                  />
+                  >
+                    <option value="available">{tr("Available to rent")}</option>
+                    <option value="maintenance">{tr("Under maintenance")}</option>
+                  </select>
                 </label>
-              ))}
-              <label className="block text-sm">
-                {" "}
-                {tr("Status without an active contract")}{" "}
-                <select
-                  className="field"
-                  value={unit.status}
-                  onChange={(e) => setUnit({ ...unit, status: e.target.value })}
-                >
-                  <option value="available">{tr("Available to rent")}</option>
-                  <option value="maintenance">{tr("Under maintenance")}</option>
-                </select>
-              </label>
+              )}
+
               <Notice message={failure} error />
-              <button className="btn btn-primary" disabled={busy}>
-                {" "}
-                {tr("Save unit")}{" "}
-              </button>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" className="btn" disabled={busy} onClick={() => {
+                    resetUnitForm();
+                    setOpen(false);
+                  }}>
+                    {tr("Cancel")}
+                  </button>
+                  {kind === "property" && unitStep === 2 && (
+                    <button type="button" className="btn" disabled={busy} onClick={() => setUnitStep(1)}>
+                      {tr("Previous")}
+                    </button>
+                  )}
+                </div>
+                <button className="btn btn-primary" disabled={busy}>
+                  {kind === "property" && unitStep === 1
+                    ? tr("Next")
+                    : busy
+                      ? tr("Saving…")
+                      : tr("Save unit")}
+                </button>
+              </div>
             </form>
           )}
         </Modal>

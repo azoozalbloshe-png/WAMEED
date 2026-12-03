@@ -72,6 +72,9 @@ const names: Record<string, string> = {
   get properties() {
     return tr("Properties");
   },
+  get units() {
+    return tr("Units");
+  },
   get contracts() {
     return tr("Contracts");
   },
@@ -83,6 +86,9 @@ const names: Record<string, string> = {
   },
   get expenses() {
     return tr("Expenses");
+  },
+  get maintenance() {
+    return tr("Maintenance");
   },
   get meters() {
     return tr("Meters");
@@ -100,7 +106,7 @@ const blank = {
   role: "admin",
   customer_account_id: "",
 };
-const field = "w-full rounded-xl border p-3 bg-white text-slate-900";
+const field = "developer-field w-full rounded-xl border p-3 bg-[var(--wameed-surface)] text-[var(--wameed-text)]";
 const button =
   "rounded-xl bg-[var(--brand-nav)] px-4 py-2 text-white disabled:opacity-50";
 export default function Developer() {
@@ -117,6 +123,11 @@ export default function Developer() {
   const [logs, setLogs] = useState<any[]>([]);
   const [policies, setPolicies] = useState<Record<string, string[]>>({});
   const [form, setForm] = useState(blank);
+
+  function resetDeveloperForm() {
+    setForm(blank);
+    setMessage("");
+  }
   const [integrations, setIntegrations] = useState<any>(null);
   const [annualTier, setAnnualTier] = useState("basic");
   const [annualEnd, setAnnualEnd] = useState("");
@@ -169,11 +180,16 @@ export default function Developer() {
   return (
     <section
       dir={direction()}
-      className="quiet-workspace mx-auto max-w-6xl space-y-6"
+      className="quiet-workspace developer-workspace mx-auto max-w-6xl space-y-6"
     >
       <PageHead icon={PageTitleIcon} title={tr("WAMEED administration")}>
         {!id && (
-          <AddButton onClick={() => setCreating(true)}>
+          <AddButton
+              onClick={() => {
+                resetDeveloperForm();
+                setCreating(true);
+              }}
+            >
             {tr("Create account")}
           </AddButton>
         )}
@@ -187,7 +203,7 @@ export default function Developer() {
             role="dialog"
             aria-modal="true"
             aria-labelledby="delete-user-title"
-            className="w-full max-w-lg space-y-4 rounded-2xl bg-white p-6 text-slate-900"
+            className="developer-danger-dialog w-full max-w-lg space-y-4 rounded-2xl border p-6"
           >
             <h2
               id="delete-user-title"
@@ -526,8 +542,11 @@ export default function Developer() {
             <Modal
               title={tr("Create account")}
               onClose={() => {
-                if (!busy) setCreating(false);
-              }}
+                  if (!busy) {
+                    resetDeveloperForm();
+                    setCreating(false);
+                  }
+                }}
             >
               {" "}
               <form
@@ -541,7 +560,7 @@ export default function Developer() {
                         ? Number(form.customer_account_id)
                         : null,
                     });
-                    setForm(blank);
+                    resetDeveloperForm();
                     setCreating(false);
                     setMessage(tr("User created"));
                   });
@@ -633,9 +652,22 @@ export default function Developer() {
                     </select>
                   </label>
                 </div>
+                <div className="flex flex-wrap justify-end gap-2">
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={busy}
+                    onClick={() => {
+                    resetDeveloperForm();
+                    setCreating(false);
+                  }}
+                  >
+                    {tr("Cancel")}
+                  </button>
                 <AddButton type="submit" disabled={busy}>
                   {tr("Create account")}
-                </AddButton>
+                  </AddButton>
+                </div>
               </form>
             </Modal>
           )}
@@ -696,7 +728,7 @@ export default function Developer() {
                         <td data-label={tr("Actions")}>
                           <Link
                             to={`/developer/users/${u.id}`}
-                            className="text-emerald-700 underline"
+                            className="text-[var(--brand-link)] underline"
                           >
                             {" "}
                             {tr("View & edit")}{" "}
@@ -745,14 +777,16 @@ export default function Developer() {
             <div className="flex flex-wrap gap-3">
               {[
                 "properties",
+                "units",
                 "tenants",
                 "contracts",
                 "payments",
                 "expenses",
+                "maintenance",
                 "meters",
                 "dashboard",
               ].flatMap((r) =>
-                ["read", "create", "update", "delete"].map((a) => {
+                ["read", "create", "update", "archive", "delete"].map((a) => {
                   const key = `${r}:${a}`;
                   return (
                     <label key={key} className="rounded border p-2 text-sm">
@@ -760,11 +794,15 @@ export default function Developer() {
                         type="checkbox"
                         checked={
                           permissions.includes(key) ||
-                          (a !== "read" && permissions.includes(`${r}:write`))
+                          (["create", "update", "delete"].includes(a) &&
+                            permissions.includes(`${r}:write`))
                         }
                         onChange={(e) => {
                           let next = [...permissions];
-                          if (a !== "read" && next.includes(`${r}:write`)) {
+                          if (
+                            ["create", "update", "delete"].includes(a) &&
+                            next.includes(`${r}:write`)
+                          ) {
                             next = next.filter((p) => p !== `${r}:write`);
                             next.push(
                               ...["create", "update", "delete"].map(
@@ -791,8 +829,11 @@ export default function Developer() {
                             get update() {
                               return tr("Edit");
                             },
+                            get archive() {
+                              return tr("Archive");
+                            },
                             get delete() {
-                              return tr("Delete / archive");
+                              return tr("Delete permanently");
                             },
                           } as Record<string, string>
                         )[a]

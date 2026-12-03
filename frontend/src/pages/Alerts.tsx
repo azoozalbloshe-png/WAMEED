@@ -1,11 +1,11 @@
-import { FilterPanel } from "../components/platform/QuietSection";
-import { useMemo } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { useEffect, useMemo } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   Bell,
   CalendarClock,
   FileClock,
   Wrench,
+  Gauge,
   RefreshCw,
   ArrowUpLeft,
 } from "lucide-react";
@@ -33,22 +33,30 @@ type Alert = {
   property_name: string | null;
   days_until: number | null;
   is_overdue: boolean;
+  is_read?: boolean;
 };
 const groups: Record<string, string[]> = {
   payments: ["overdue", "due"],
   contracts: ["renewal", "expiring"],
   maintenance: ["maintenance"],
+  meters: ["meter"],
 };
 const supported = new Set(Object.values(groups).flat());
 const groupFor = (type: string) =>
   Object.keys(groups).find((g) => groups[g].includes(type)) || "";
 export default function Alerts() {
   useLanguage();
+  const navigate = useNavigate();
   const { data, error, loading, refresh } = useData(
     platform.followUpAlerts,
     [],
   );
-  const [params, setParams] = useSearchParams();
+  useEffect(() => {
+    const onAlertsUpdated = () => refresh();
+    window.addEventListener("wameed:alerts-updated", onAlertsUpdated);
+    return () => window.removeEventListener("wameed:alerts-updated", onAlertsUpdated);
+  }, [refresh]);
+  const [params] = useSearchParams();
   const group = Object.keys(groups).includes(params.get("category") || "")
     ? params.get("category")!
     : "all";
@@ -59,34 +67,12 @@ export default function Alerts() {
     : "all";
   const property = params.get("property") || "";
   const query = params.get("q") || "";
-  function filter(key: string, value: string) {
-    setParams(
-      (previous) => {
-        const next = new URLSearchParams(previous);
-        if (!value || value === "all") next.delete(key);
-        else next.set(key, value);
-        return next;
-      },
-      { replace: true },
-    );
-  }
   const items: Alert[] = useMemo(
-    () => (data?.items || []).filter((a: Alert) => supported.has(a.type)),
-    [data],
-  );
-  const properties = useMemo(
     () =>
-      Array.from(
-        new Map(
-          items
-            .filter((a) => a.property_id)
-            .map((a) => [
-              String(a.property_id),
-              a.property_name || String(a.property_id),
-            ]),
-        ).entries(),
-      ).sort((a, b) => a[1].localeCompare(b[1])),
-    [items],
+      (data?.items || []).filter(
+        (a: Alert) => supported.has(a.type) && !a.is_read,
+      ),
+    [data],
   );
   const visible = items
     .filter(
@@ -149,7 +135,7 @@ export default function Alerts() {
               )}
             </p>
             <div
-              className="grid grid-cols-2 gap-3 lg:grid-cols-4"
+              className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5"
               role="group"
               aria-label={tr("Alert categories")}
             >
@@ -159,14 +145,12 @@ export default function Alerts() {
                   ["payments", "Payment follow-up", CalendarClock],
                   ["contracts", "Contract follow-up", FileClock],
                   ["maintenance", "Maintenance follow-up", Wrench],
+                  ["meters", "Meter reading needs attention", Gauge],
                 ] as const
               ).map(([key, label, Icon]) => (
-                <button
-                  type="button"
+                <div
                   key={key}
-                  aria-pressed={group === key}
-                  onClick={() => filter("category", key)}
-                  className={`panel quiet-category min-w-0 p-3 text-start ${group === key ? "ring-2 ring-emerald-600" : ""}`}
+                  className="panel quiet-category min-w-0 p-3 text-start"
                 >
                   <span className="flex items-center gap-2 text-sm font-bold">
                     <Icon size={18} className="shrink-0" />
@@ -175,81 +159,14 @@ export default function Alerts() {
                   <strong className="block text-lg">
                     {count(key).toLocaleString(numberLocale())}
                   </strong>
-                </button>
+                </div>
               ))}
             </div>
-            <FilterPanel
-              search={
-                <label className="space-y-1 text-sm font-bold">
-                  <span>{tr("Search alerts")}</span>
-                  <input
-                    className="field w-full"
-                    type="search"
-                    value={query}
-                    onChange={(e) => filter("q", e.target.value)}
-                    placeholder={tr(
-                      "Tenant, property, contract or maintenance request",
-                    )}
-                  />
-                </label>
-              }
-              activeCount={Number(!!property) + Number(period !== "all")}
-              onClear={() => {
-                setParams(
-                  (previous) => {
-                    const next = new URLSearchParams(previous);
-                    next.delete("property");
-                    next.delete("period");
-                    return next;
-                  },
-                  { replace: true },
-                );
-              }}
-            >
-              <label className="space-y-1 text-sm font-bold">
-                <span>{tr("Property")}</span>
-                <select
-                  className="field w-full"
-                  value={property}
-                  onChange={(e) => filter("property", e.target.value)}
-                >
-                  <option value="">{tr("All properties")}</option>
-                  {properties.map(([id, name]) => (
-                    <option key={id} value={id}>
-                      {name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="space-y-1 text-sm font-bold">
-                <span>{tr("Due date")}</span>
-                <select
-                  className="field w-full"
-                  value={period}
-                  onChange={(e) => filter("period", e.target.value)}
-                >
-                  <option value="all">{tr("All dates")}</option>
-                  <option value="late">{tr("Overdue only")}</option>
-                  <option value="today">{tr("Due today")}</option>
-                  <option value="7">{tr("Next 7 days")}</option>
-                  <option value="30">{tr("Next 30 days")}</option>
-                </select>
-              </label>
-            </FilterPanel>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <p role="status" className="text-sm muted">
                 {tr("Matching alerts")}:{" "}
                 {visible.length.toLocaleString(numberLocale())}
               </p>
-              {(group !== "all" || period !== "all" || property || query) && (
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => setParams({}, { replace: true })}
-                >
-                  {tr("Clear filters")}
-                </button>
-              )}
             </div>
             {visible.length ? (
               <ul className="space-y-3">
@@ -257,11 +174,24 @@ export default function Alerts() {
                   <li key={a.id}>
                     <Link
                       to={a.href}
-                      className="panel flex items-center justify-between gap-3 p-4 transition hover:border-emerald-600 sm:p-5"
+                      onClick={async (event) => {
+                        event.preventDefault();
+                        if (!a.is_read) {
+                          try {
+                            await platform.markAlertRead(a.id);
+                            window.dispatchEvent(new Event("wameed:alerts-updated"));
+                          } catch {
+                            // Continue navigation if marking read fails.
+                          }
+                        }
+                        navigate(a.href);
+                      }}
+                      className={`panel flex items-center justify-between gap-3 p-4 transition hover:border-[var(--brand-primary)] sm:p-5 ${a.is_read ? "opacity-70" : ""}`}
                     >
                       <div className="min-w-0 flex-1 space-y-2">
                         <div className="flex flex-wrap items-center gap-2">
-                          <h2 className="text-sm font-black">
+                          <h2 className="flex items-center gap-2 text-sm font-black">
+                            {!a.is_read && <span className="h-2 w-2 shrink-0 rounded-full bg-[var(--brand-primary)]" aria-label={tr("Unread")} />}
                             {tr(
                               a.type === "maintenance" && a.is_overdue
                                 ? "Overdue maintenance request"

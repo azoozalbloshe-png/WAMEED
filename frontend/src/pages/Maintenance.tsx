@@ -1,5 +1,6 @@
-import QuietSection, { FilterPanel } from "../components/platform/QuietSection";
 import {
+  apiDate,
+  businessDay,
   businessDateTimeInput,
   businessDateTimeIso,
 } from "../utils/businessDate";
@@ -8,9 +9,10 @@ import { Wrench as PageTitleIcon } from "lucide-react";
 import LocalizedInput from "../components/platform/LocalizedInput";
 import { useLanguage as useUiLanguage } from "../contexts/LanguageContext";
 import { tr, direction } from "../i18n/runtime";
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Link, useSearchParams } from "react-router-dom";
-import { Wrench, Undo2 } from "lucide-react";
+import { Wrench, Undo2, Archive, ClipboardList, Clock3, Settings2, CheckCircle2, ChevronDown, Check, ListFilter, Flag, ArrowUpDown } from "lucide-react";
 import { platform, base } from "../services/platform";
 import {
   realEstateService,
@@ -31,7 +33,7 @@ import Attachments from "../components/platform/Attachments";
 import { usePermissions } from "../contexts/PermissionsContext";
 const states: Record<string, string> = {
     get open() {
-      return tr("Open");
+      return tr("Awaiting processing");
     },
     get in_progress() {
       return tr("In progress");
@@ -53,20 +55,85 @@ const states: Record<string, string> = {
   };
 export default function Maintenance() {
   useUiLanguage();
-  const [query, setQuery] = useState("");
   const [params] = useSearchParams();
-  const { data, error, loading, refresh } = useData(platform.maintenance);
+  const [archivedMode, setArchivedMode] = useState(false);
+  const { data, error, loading, refresh } = useData(
+    () => platform.maintenance(archivedMode),
+    [archivedMode],
+  );
   const [properties, setProperties] = useState<PropertyRecord[]>([]),
     [units, setUnits] = useState<any[]>([]),
     [open, setOpen] = useState(false),
     [editing, setEditing] = useState<number | null>(null),
     [confirm, setConfirm] = useState<any>(null),
     [undo, setUndo] = useState<any>(null),
+    [permanentConfirm, setPermanentConfirm] = useState<any>(null),
     [busy, setBusy] = useState(false),
+    [statusUpdatingId, setStatusUpdatingId] = useState<string | null>(null),
+    [statusMenuId, setStatusMenuId] = useState<string | null>(null),
+    [statusMenuPosition, setStatusMenuPosition] = useState<{ top: number; left: number } | null>(null),
     [message, setMessage] = useState(""),
-    [failure, setFailure] = useState(""),
-    [filter, setFilter] = useState(""),
-    [property, setProperty] = useState(params.get("property_id") || "");
+    [failure, setFailure] = useState("");
+
+  useEffect(() => {
+    if (!statusMenuId) return;
+
+    const handleOutsidePointer = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+
+      if (target.closest(".maintenance-status-menu, .maintenance-status-trigger")) {
+        return;
+      }
+
+      setStatusMenuId(null);
+      setStatusMenuPosition(null);
+    };
+
+    document.addEventListener("pointerdown", handleOutsidePointer);
+    return () => document.removeEventListener("pointerdown", handleOutsidePointer);
+  }, [statusMenuId]);
+
+  const [filterMenu, setFilterMenu] = useState<"status" | "priority" | "sort" | null>(null);
+  const [filterMenuPosition, setFilterMenuPosition] = useState<{ top: number; left: number } | null>(null);
+
+  useEffect(() => {
+    if (!filterMenu) return;
+
+    const closeMenu = () => {
+      setFilterMenu(null);
+      setFilterMenuPosition(null);
+    };
+
+    const handlePointer = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (target.closest(".maintenance-filter-popover, .maintenance-filter-trigger")) return;
+      closeMenu();
+    };
+
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") closeMenu();
+    };
+
+    document.addEventListener("pointerdown", handlePointer);
+    document.addEventListener("keydown", handleKey);
+    document.addEventListener("scroll", closeMenu, true);
+    window.addEventListener("resize", closeMenu);
+
+    return () => {
+      document.removeEventListener("pointerdown", handlePointer);
+      document.removeEventListener("keydown", handleKey);
+      document.removeEventListener("scroll", closeMenu, true);
+      window.removeEventListener("resize", closeMenu);
+    };
+  }, [filterMenu]);
+
+  const filter = params.get("status") || "";
+  const property = params.get("property_id") || "";
+  const [listStatus, setListStatus] = useState("");
+  const [listPriority, setListPriority] = useState("");
+  const [listSort, setListSort] = useState("newest");
   const { can } = usePermissions();
   const blank = {
     title: "",
@@ -78,6 +145,14 @@ export default function Maintenance() {
     due_date: "",
   };
   const [form, setForm] = useState(blank);
+  const [wizardStep, setWizardStep] = useState(1);
+
+  function resetMaintenanceForm() {
+    setForm(blank);
+    setEditing(null);
+    setWizardStep(1);
+    setFailure("");
+  }
   useEffect(() => {
     realEstateService
       .getProperties()
@@ -92,20 +167,201 @@ export default function Maintenance() {
         .catch(() => setUnits([]));
     else setUnits([]);
   }, [form.property_id]);
-  useEffect(() => {
-    if (data && params.get("record"))
-      document
-        .getElementById(`maintenance-${params.get("record")}`)
-        ?.scrollIntoView({ block: "center" });
-  }, [data, params]);
   const rows = (data || []).filter(
     (m) =>
-      `${m.title} ${m.property_name} ${m.description || ""}`
-        .toLocaleLowerCase()
-        .includes(query.toLocaleLowerCase()) &&
       (!filter || m.status === filter) &&
       (!property || String(m.property_id) === property),
   );
+
+  const isOverdue = (m: any) => {
+    if (!m.due_date || m.status === "completed") return false;
+    const due = String(m.due_date);
+    if (/^\\d{4}-\\d{2}-\\d{2}$/.test(due)) {
+      return businessDay(due) < businessDay(new Date().toISOString());
+    }
+    return apiDate(due).getTime() < Date.now();
+  };
+
+  const priorityRank: Record<string, number> = {
+    urgent: 3,
+    normal: 2,
+    low: 1,
+  };
+
+  const visibleRows = [...rows]
+    .filter(
+      (m) =>
+        (!listStatus || m.status === listStatus) &&
+        (!listPriority || m.priority === listPriority),
+    )
+    .sort((a, b) => {
+      if (listSort === "oldest") {
+        return new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
+      }
+      if (listSort === "priority") {
+        return (priorityRank[b.priority] || 0) - (priorityRank[a.priority] || 0);
+      }
+      return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
+    });
+
+  const renderListFilter = (kind: "status" | "priority" | "sort") => {
+    const config = {
+      status: {
+        title: tr("Status"),
+        value: listStatus,
+        icon: <ListFilter size={16} />,
+        options: [
+          { value: "", label: tr("All statuses"), tone: "all" },
+          ...Object.entries(states).map(([value, label]) => ({
+            value, label, tone: value,
+          })),
+        ],
+        select: setListStatus,
+      },
+      priority: {
+        title: tr("Priority"),
+        value: listPriority,
+        icon: <Flag size={16} />,
+        options: [
+          { value: "", label: tr("All priorities"), tone: "all" },
+          ...Object.entries(priorities).map(([value, label]) => ({
+            value, label, tone: value,
+          })),
+        ],
+        select: setListPriority,
+      },
+      sort: {
+        title: tr("Sort by"),
+        value: listSort,
+        icon: <ArrowUpDown size={16} />,
+        options: [
+          { value: "newest", label: tr("Newest"), tone: "sort" },
+          { value: "oldest", label: tr("Oldest"), tone: "sort" },
+          { value: "priority", label: tr("Highest priority"), tone: "sort" },
+        ],
+        select: setListSort,
+      },
+    }[kind];
+
+    const selected = config.options.find((option) => option.value === config.value)
+      || config.options[0];
+    const expanded = filterMenu === kind;
+
+    return (
+      <div className="maintenance-filter-control" key={kind}>
+        <span className="maintenance-filter-label">{config.title}</span>
+        <button
+          type="button"
+          className="maintenance-filter-trigger"
+          data-filter={kind}
+          data-active={config.value ? "true" : "false"}
+          aria-haspopup="menu"
+          aria-expanded={expanded}
+          onClick={(event) => {
+            if (expanded) {
+              setFilterMenu(null);
+              setFilterMenuPosition(null);
+              return;
+            }
+
+            const rect = event.currentTarget.getBoundingClientRect();
+            const menuWidth = Math.min(248, window.innerWidth - 24);
+            const left = Math.max(12, Math.min(
+              rect.left,
+              window.innerWidth - menuWidth - 12,
+            ));
+            const estimatedHeight = config.options.length * 43 + 48;
+            const top = rect.bottom + estimatedHeight + 4 <= window.innerHeight
+              ? rect.bottom + 4
+              : Math.max(8, rect.top - estimatedHeight - 4);
+
+            setFilterMenuPosition({ top, left });
+            setFilterMenu(kind);
+          }}
+        >
+          <span className="maintenance-filter-trigger-icon">{config.icon}</span>
+          <span className="maintenance-filter-trigger-value">{selected.label}</span>
+          <ChevronDown
+            size={15}
+            className={`maintenance-filter-trigger-chevron${expanded ? " is-open" : ""}`}
+          />
+        </button>
+
+        {expanded && filterMenuPosition && createPortal(
+          <div
+            className="maintenance-filter-popover"
+            role="menu"
+            aria-label={config.title}
+            style={{
+              position: "fixed",
+              top: filterMenuPosition.top,
+              left: filterMenuPosition.left,
+              width: "248px",
+              zIndex: 100000,
+            }}
+          >
+            <div className="maintenance-filter-popover-heading">
+              <span>{config.title}</span>
+              <span>{tr("Options")}</span>
+            </div>
+            <div className="maintenance-filter-options">
+              {config.options.map((option) => (
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={config.value === option.value}
+                  className="maintenance-filter-option"
+                  data-tone={option.tone}
+                  key={option.value || "all"}
+                  onClick={() => {
+                    config.select(option.value);
+                    setFilterMenu(null);
+                    setFilterMenuPosition(null);
+                  }}
+                >
+                  <span className="maintenance-filter-option-mark" />
+                  <span className="maintenance-filter-option-text">{option.label}</span>
+                  {config.value === option.value && (
+                    <Check size={16} className="maintenance-filter-option-check" />
+                  )}
+                </button>
+              ))}
+            </div>
+          </div>,
+          document.body,
+        )}
+      </div>
+    );
+  };
+
+  const [selectedId, setSelectedId] = useState("");
+  const [detailView, setDetailView] = useState(Boolean(params.get("record")));
+  const lastRequestedRecord = useRef<string | null>(null);
+  const selectedMaintenance =
+    rows.find((m) => String(m.id) === selectedId) || rows[0] || null;
+  const requestedRecord = params.get("record");
+  useEffect(() => {
+    if (!rows.length) {
+      setSelectedId("");
+      return;
+    }
+
+    if (requestedRecord !== lastRequestedRecord.current) {
+      lastRequestedRecord.current = requestedRecord;
+      if (
+        requestedRecord &&
+        rows.some((m) => String(m.id) === requestedRecord)
+      ) {
+        setSelectedId(requestedRecord);
+        return;
+      }
+    }
+
+    if (!rows.some((m) => String(m.id) === selectedId)) {
+      setSelectedId(String(rows[0].id));
+    }
+  }, [rows, requestedRecord, selectedId]);
+
   function edit(m: any) {
     setEditing(m.id);
     setForm({
@@ -134,6 +390,7 @@ export default function Maintenance() {
           ? tr("Maintenance request saved")
           : tr("Maintenance request created"),
       );
+      resetMaintenanceForm();
       setOpen(false);
       refresh();
     } catch (e) {
@@ -142,6 +399,27 @@ export default function Maintenance() {
       setBusy(false);
     }
   }
+  async function updateStatus(m: any, status: string) {
+    if (!can("maintenance", "update") || archivedMode || status === m.status) return;
+
+    setStatusUpdatingId(String(m.id));
+    setFailure("");
+    try {
+      await api.put(`${base}/maintenance/${m.id}`, {
+        ...m,
+        status,
+        property_id: Number(m.property_id),
+        unit_id: m.unit_id ? Number(m.unit_id) : null,
+      });
+      setMessage(tr("Maintenance request saved"));
+      refresh();
+    } catch (e) {
+      setFailure(errorText(e));
+    } finally {
+      setStatusUpdatingId(null);
+    }
+  }
+
   async function archive() {
     if (!confirm) return;
     setBusy(true);
@@ -157,11 +435,13 @@ export default function Maintenance() {
       setBusy(false);
     }
   }
-  async function restore() {
+  async function restore(record: any = undo) {
+    if (!record) return;
     setBusy(true);
+    setFailure("");
     try {
-      await api.post(`${base}/maintenance/${undo.id}/restore`);
-      setUndo(null);
+      await api.post(`${base}/maintenance/${record.id}/restore`);
+      if (undo?.id === record.id) setUndo(null);
       setMessage(tr("Maintenance request restored"));
       refresh();
     } catch (e) {
@@ -170,9 +450,48 @@ export default function Maintenance() {
       setBusy(false);
     }
   }
+
+  async function permanentlyDelete() {
+    if (!permanentConfirm) return;
+    setBusy(true);
+    setFailure("");
+    try {
+      await api.delete(`${base}/maintenance/${permanentConfirm.id}/permanent`);
+      setPermanentConfirm(null);
+      setMessage(tr("Maintenance request permanently deleted"));
+      refresh();
+    } catch (e) {
+      setFailure(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  const maintenanceViewSwitch = (
+    <div className="maintenance-view-switch" role="group" aria-label={tr("Maintenance")}>
+      <button
+        type="button"
+        className={`btn maintenance-view-tab ${!archivedMode ? "is-active" : ""}`}
+        aria-pressed={!archivedMode}
+        onClick={() => { setArchivedMode(false); setDetailView(false); }}
+      >
+        <ClipboardList size={16} />
+        {tr("Active requests")}
+      </button>
+      <button
+        type="button"
+        className={`btn maintenance-view-tab ${archivedMode ? "is-active" : ""}`}
+        aria-pressed={archivedMode}
+        onClick={() => { setArchivedMode(true); setDetailView(false); }}
+      >
+        <Archive size={16} />
+        {tr("Archived requests")}
+      </button>
+    </div>
+  );
+
   return (
     <div
-      className="quiet-workspace mx-auto max-w-7xl space-y-5"
+      className="quiet-workspace maintenance-workspace mx-auto max-w-7xl"
       dir={direction()}
     >
       <PageHead
@@ -182,13 +501,11 @@ export default function Maintenance() {
           "Track maintenance requests, priorities and due dates, with private invoice attachments.",
         )}
       >
-        {can("expenses", "create") && (
+        {can("maintenance", "create") && (
           <AddButton
             onClick={() => {
-              setEditing(null);
-              setForm(blank);
-              setFailure("");
-              setOpen(true);
+              resetMaintenanceForm();
+                setOpen(true);
             }}
           >
             {tr("Maintenance request")}{" "}
@@ -197,160 +514,313 @@ export default function Maintenance() {
       </PageHead>
       <Notice message={message} />
       <Notice message={error || failure} error />
-      {undo && (
+
+      <section className="maintenance-summary" aria-label={tr("Maintenance")}>
+        {[
+          { label: tr("Maintenance"), count: (data || []).length, tone: "total", icon: Wrench },
+          { label: states.open, count: (data || []).filter(m => m.status === "open").length, tone: "open", icon: Clock3 },
+          { label: states.in_progress, count: (data || []).filter(m => m.status === "in_progress").length, tone: "progress", icon: Settings2 },
+          { label: states.completed, count: (data || []).filter(m => m.status === "completed").length, tone: "completed", icon: CheckCircle2 },
+        ].map((item) => {
+          const Icon = item.icon;
+          return (
+            <div className={`maintenance-stat maintenance-stat-${item.tone}`} key={item.tone}>
+              <span className="maintenance-stat-icon" aria-hidden="true">
+                <Icon size={20} strokeWidth={2} />
+              </span>
+              <span className="maintenance-stat-label">{item.label}</span>
+              <strong className="maintenance-stat-value">{item.count}</strong>
+            </div>
+          );
+        })}
+      </section>
+
+      {!archivedMode && undo && (
         <button className="btn" disabled={busy} onClick={() => void restore()}>
           <Undo2 size={17} />
           {tr('Undo archive: "')} {undo.title}»
         </button>
       )}
-      <FilterPanel
-        search={
-          <label className="text-xs font-bold">
-            {tr("Search maintenance")}
-            <input
-              className="field"
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={tr("Request title or property")}
-            />
-          </label>
-        }
-        activeCount={Number(!!filter) + Number(!!property)}
-        onClear={() => {
-          setFilter("");
-          setProperty("");
-        }}
-      >
-        {" "}
-        <label className="min-w-40 flex-1 text-xs">
-          {" "}
-          {tr("Status")}{" "}
-          <select
-            className="field"
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-          >
-            <option value="">{tr("All statuses")}</option>
-            {Object.entries(states).map(([k, v]) => (
-              <option value={k} key={k}>
-                {v}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="min-w-40 flex-1 text-xs">
-          {" "}
-          {tr("Property")}{" "}
-          <select
-            className="field"
-            value={property}
-            onChange={(e) => setProperty(e.target.value)}
-          >
-            <option value="">{tr("All properties")}</option>
-            {properties.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-        </label>
-      </FilterPanel>
       {loading ? (
         <Loading />
       ) : rows.length === 0 ? (
-        <Empty>
-          {" "}
-          {tr(
-            "No matching maintenance requests. Create a request when needed.",
-          )}{" "}
-        </Empty>
+        <div className="maintenance-empty-state">
+          {maintenanceViewSwitch}
+          <Empty>
+            {tr("No matching maintenance requests. Create a request when needed.")}
+          </Empty>
+        </div>
       ) : (
-        <div className="grid items-start gap-4 lg:grid-cols-2">
-          {rows.map((m) => (
-            <article
-              id={`maintenance-${m.id}`}
-              key={m.id}
-              className={`panel space-y-4 p-5 ${params.get("record") === String(m.id) ? "ring-2 ring-amber-400" : ""}`}
-            >
-              <header className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <h2 className="flex items-center gap-2 font-black">
-                    <Wrench size={18} />
-                    {m.title}
-                  </h2>
-                  <Link
-                    to={`/properties/${m.property_id}`}
-                    className="mt-2 inline-block text-xs font-bold text-emerald-700 underline"
-                  >
-                    {m.property_name}
-                  </Link>
-                  {m.unit_id && (
-                    <Link
-                      className="ms-3 text-xs underline"
-                      to={`/units/${m.unit_id}`}
-                    >
-                      {" "}
-                      {tr("Linked unit")}{" "}
-                    </Link>
-                  )}
+        <section className={`maintenance-browser ${detailView ? "is-detail-view" : "is-list-view"}`}>
+          {!detailView && (
+          <aside className="maintenance-request-list" aria-label={tr("Maintenance")}>
+            <div className="maintenance-list-heading">
+              <div className="maintenance-list-heading-copy">
+                <h2>{tr("Maintenance requests")}</h2>
+                <span>{visibleRows.length} · {tr("Requests")}</span>
+              </div>
+              {maintenanceViewSwitch}
+            </div>
+
+            <div className="maintenance-list-filters">
+              {renderListFilter("status")}
+              {renderListFilter("priority")}
+              {renderListFilter("sort")}
+            </div>
+
+            <div className="maintenance-list-items">
+              {visibleRows.length === 0 && (
+                <div className="maintenance-list-no-results">
+                  {tr("No matching maintenance requests. Create a request when needed.")}
                 </div>
-                <span className="rounded-full bg-emerald-500/10 px-3 py-1 text-xs">
-                  {states[m.status]}
+              )}
+              {visibleRows.map((m) => (
+                <div
+                  key={m.id}
+                  className="maintenance-list-item"
+                  data-selected={String(m.id) === String(selectedMaintenance?.id)}
+                  data-overdue={isOverdue(m) ? "true" : "false"}
+                >
+                  <div className="maintenance-list-item-top">
+                    <button
+                      type="button"
+                      className="maintenance-list-title-button"
+                      onClick={() => { setSelectedId(String(m.id)); setDetailView(true); }}
+                    >
+                      <strong>{m.title}</strong>
+                    </button>
+                    {!archivedMode && can("maintenance", "update") ? (
+                      <div className="maintenance-status-picker">
+                        <button
+                          type="button"
+                          className="maintenance-status-badge maintenance-status-trigger"
+                          data-status={m.status}
+                          aria-label={`${tr("Status")}: ${m.title}`}
+                          aria-haspopup="true"
+                          aria-expanded={statusMenuId === String(m.id)}
+                          disabled={statusUpdatingId === String(m.id)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (statusMenuId === String(m.id)) {
+                              setStatusMenuId(null);
+                              setStatusMenuPosition(null);
+                              return;
+                            }
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            const menuHeight = 145;
+                            const menuWidth = 172;
+                            const top = rect.bottom + 8 + menuHeight <= window.innerHeight
+                              ? rect.bottom + 8
+                              : Math.max(8, rect.top - menuHeight - 8);
+                            const left = Math.max(8, Math.min(
+                              rect.right - menuWidth,
+                              window.innerWidth - menuWidth - 8
+                            ));
+                            setStatusMenuPosition({ top, left });
+                            setStatusMenuId(String(m.id));
+                          }}
+                        >
+                          {states[m.status]}
+                          <span className="maintenance-status-chevron" aria-hidden="true">⌄</span>
+                        </button>
+                        {statusMenuId === String(m.id) && statusMenuPosition && createPortal(
+                          <div
+                            className="maintenance-status-menu"
+                            role="group"
+                            aria-label={tr("Status")}
+                            style={{
+                              position: "fixed",
+                              top: statusMenuPosition.top,
+                              left: statusMenuPosition.left,
+                              zIndex: 99999,
+                            }}
+                          >
+                            {Object.entries(states).map(([key, label]) => (
+                              <button
+                                key={key}
+                                type="button"
+                                className="maintenance-status-option"
+                                data-status={key}
+                                aria-current={m.status === key ? "true" : undefined}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setStatusMenuId(null);
+                                  setStatusMenuPosition(null);
+                                  void updateStatus(m, key);
+                                }}
+                              >
+                                <span className="maintenance-status-option-dot" />
+                                {label}
+                                {m.status === key && <span className="maintenance-status-option-check">✓</span>}
+                              </button>
+                            ))}
+                          </div>,
+                          document.body
+                        )}
+                      </div>
+                    ) : (
+                      <span className="maintenance-status-badge" data-status={m.status}>
+                        {states[m.status]}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    className="maintenance-list-item-open"
+                    onClick={() => { setSelectedId(String(m.id)); setDetailView(true); }}
+                  >
+                    <span className="maintenance-list-property">
+                      {m.property_name}
+                      {m.unit_id ? ` · ${m.unit_number || tr("Linked unit")}` : ""}
+                    </span>
+                    <span className="maintenance-list-item-bottom">
+                      <span data-priority={m.priority}>
+                        {priorities[m.priority]}
+                      </span>
+                      <span className="maintenance-list-date">
+                        {m.due_date ? day(m.due_date) : tr("Not specified")}
+                        {isOverdue(m) && (
+                          <em className="maintenance-overdue-label">{tr("Overdue")}</em>
+                        )}
+                      </span>
+                    </span>
+                  </button>
+                </div>
+              ))}
+            </div>
+          </aside>
+          )}
+
+          {detailView && selectedMaintenance && (
+            <article
+              id={`maintenance-${selectedMaintenance.id}`}
+              className="maintenance-detail-panel"
+            >
+              <button type="button" className="btn maintenance-back-button" onClick={() => setDetailView(false)}>
+                <Undo2 size={17} />
+                {tr("Maintenance requests")}
+              </button>
+              <header className="maintenance-detail-heading">
+                <div className="maintenance-detail-title">
+                  <span className="maintenance-detail-icon"><Wrench size={20} /></span>
+                  <div>
+                    <span className="maintenance-detail-eyebrow">{tr("Maintenance request")}</span>
+                    <h2>{selectedMaintenance.title}</h2>
+                    <div className="maintenance-detail-location">
+                      <Link to={`/properties/${selectedMaintenance.property_id}`}>
+                        {selectedMaintenance.property_name}
+                      </Link>
+                      {selectedMaintenance.unit_id && (
+                        <Link to={`/units/${selectedMaintenance.unit_id}`}>
+                          {selectedMaintenance.unit_number || tr("Linked unit")}
+                        </Link>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                <span
+                  className="maintenance-status-badge"
+                  data-status={selectedMaintenance.status}
+                >
+                  {states[selectedMaintenance.status]}
                 </span>
               </header>
-              <div className="flex flex-wrap gap-4 text-xs">
-                <span>
-                  {" "}
-                  {tr("Priority:")}
-                  <strong>{priorities[m.priority]}</strong>
-                </span>
-                <span>
-                  {" "}
-                  {tr("Due:")}{" "}
-                  {m.due_date ? day(m.due_date) : tr("Not specified")}
-                </span>
+
+              <div className="maintenance-detail-meta">
+                <div>
+                  <span>{tr("Priority")}</span>
+                  <strong data-priority={selectedMaintenance.priority}>
+                    {priorities[selectedMaintenance.priority]}
+                  </strong>
+                </div>
+                <div>
+                  <span>{tr("Follow-up date")}</span>
+                  <strong>
+                    {selectedMaintenance.due_date
+                      ? day(selectedMaintenance.due_date)
+                      : tr("Not specified")}
+                  </strong>
+                </div>
               </div>
-              <QuietSection title={tr("Details and attachments")}>
-                {" "}
-                <p className="whitespace-pre-wrap text-sm muted">
-                  {m.description || tr("No description provided")}
+
+              <section className="maintenance-detail-section">
+                <h3>{tr("Description")}</h3>
+                <p className="whitespace-pre-wrap">
+                  {selectedMaintenance.description || tr("No description provided")}
                 </p>
-                <Attachments resource="maintenance" id={m.id} />
-              </QuietSection>
-              <div className="flex flex-wrap gap-2">
-                {can("expenses", "update") && (
-                  <button className="btn" onClick={() => edit(m)}>
-                    {" "}
-                    {tr("Edit / update status")}{" "}
-                  </button>
-                )}
-                <QuietSection
-                  title={tr("More actions")}
-                  className="quiet-actions"
-                >
-                  {" "}
-                  {can("expenses", "delete") && (
-                    <button
-                      className="btn btn-danger"
-                      onClick={() => setConfirm(m)}
+              </section>
+
+              {!archivedMode && (
+                <section className="maintenance-detail-section">
+                  <h3>{tr("Attachments")}</h3>
+                  <Attachments resource="maintenance" id={selectedMaintenance.id} />
+                </section>
+              )}
+
+              <div className="maintenance-detail-actions">
+                {!archivedMode ? (
+                  <>
+                    {can("maintenance", "update") && (
+                      <button
+                        className="btn btn-primary"
+                        onClick={() => edit(selectedMaintenance)}
+                      >
+                        {tr("Edit / update status")}
+                      </button>
+                    )}
+                    <Link
+                      className="btn"
+                      to={`/payments?property_id=${selectedMaintenance.property_id}${selectedMaintenance.unit_id ? `&unit_id=${selectedMaintenance.unit_id}` : ""}`}
                     >
-                      {" "}
-                      {tr("Archive")}{" "}
-                    </button>
-                  )}
-                  <Link
-                    className="btn"
-                    to={`/payments?property_id=${m.property_id}${m.unit_id ? `&unit_id=${m.unit_id}` : ""}`}
-                  >
-                    {" "}
-                    {tr("Record actual expense")}{" "}
-                  </Link>
-                </QuietSection>
+                      {tr("Record actual expense")}
+                    </Link>
+                    {can("maintenance", "archive") && (
+                      <button
+                        className="btn record-archive"
+                        onClick={() => setConfirm(selectedMaintenance)}
+                      >
+                        {tr("Archive")}
+                      </button>
+                    )}
+                    {can("maintenance", "delete") && (
+                      <button
+                        type="button"
+                        className="btn btn-danger"
+                        disabled={busy}
+                        onClick={() => setPermanentConfirm(selectedMaintenance)}
+                      >
+                        {tr("Delete permanently")}
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    {can("maintenance", "archive") && (
+                      <button
+                        type="button"
+                        className="btn"
+                        disabled={busy}
+                        onClick={() => void restore(selectedMaintenance)}
+                      >
+                        {tr("Restore")}
+                      </button>
+                    )}
+                    {can("maintenance", "delete") && (
+                      <button
+                        type="button"
+                        className="btn btn-danger"
+                        disabled={busy}
+                        onClick={() => setPermanentConfirm(selectedMaintenance)}
+                      >
+                        {tr("Delete permanently")}
+                      </button>
+                    )}
+                  </>
+                )}
               </div>
             </article>
-          ))}
-        </div>
+          )}
+        </section>
       )}
       {open && (
         <Modal
@@ -359,134 +829,345 @@ export default function Maintenance() {
               ? tr("Update maintenance request")
               : tr("New maintenance request")
           }
-          onClose={() => setOpen(false)}
+          onClose={() => {
+            if (!busy) {
+              resetMaintenanceForm();
+              setOpen(false);
+            }
+          }}
         >
-          <form className="space-y-4" onSubmit={save}>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <label className="text-sm">
-                {" "}
-                {tr("Property")}{" "}
-                <select
-                  required
-                  className="field"
-                  value={form.property_id}
-                  onChange={(e) =>
-                    setForm({
-                      ...form,
-                      property_id: e.target.value,
-                      unit_id: "",
-                    })
+          <form
+              className="maintenance-form space-y-4"
+              onSubmit={(e) => {
+                if (!editing && wizardStep < 3) {
+                  e.preventDefault();
+
+                  if (wizardStep === 1) {
+                    const formElement = e.currentTarget;
+                    if (!formElement.checkValidity()) {
+                      formElement.reportValidity();
+                      return;
+                    }
                   }
-                >
-                  <option value="">{tr("Select property")}</option>
-                  {properties.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="text-sm">
-                {" "}
-                {tr("Unit (optional)")}{" "}
-                <select
-                  className="field"
-                  value={form.unit_id}
-                  onChange={(e) =>
-                    setForm({ ...form, unit_id: e.target.value })
-                  }
-                >
-                  <option value="">{tr("Whole property")}</option>
-                  {units.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {u.number}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-            <label className="block text-sm">
-              {" "}
-              {tr("Request title")}{" "}
-              <input
-                required
-                minLength={2}
-                maxLength={150}
-                className="field"
-                value={form.title}
-                onChange={(e) => setForm({ ...form, title: e.target.value })}
-              />
-            </label>
-            <label className="block text-sm">
-              {" "}
-              {tr("Description")}{" "}
-              <textarea
-                className="field"
-                rows={3}
-                maxLength={5000}
-                value={form.description || ""}
-                onChange={(e) =>
-                  setForm({ ...form, description: e.target.value })
+
+                  setWizardStep((step) => Math.min(3, step + 1));
+                  return;
                 }
-              />
-            </label>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <label className="text-sm">
-                {" "}
-                {tr("Priority")}{" "}
-                <select
-                  className="field"
-                  value={form.priority}
-                  onChange={(e) =>
-                    setForm({ ...form, priority: e.target.value })
-                  }
+                void save(e);
+              }}
+            >
+              {!editing && (
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-sm font-bold">
+                      {tr("New maintenance request")}
+                    </span>
+                    <span className="text-sm font-bold text-[var(--brand-primary)]">
+                      {wizardStep} / 3
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2 sm:gap-3">
+                    {["Request details", "Request settings", "Review"].map(
+                      (label, index) => {
+                        const step = index + 1;
+                        const completed = wizardStep >= step;
+                        const current = wizardStep === step;
+
+                        return (
+                          <div
+                            key={label}
+                            className="flex min-w-0 flex-col items-center gap-2"
+                            aria-current={current ? "step" : undefined}
+                          >
+                            <div
+                              className="h-1.5 w-full rounded-full transition-colors duration-300"
+                              style={{
+                                backgroundColor: completed
+                                  ? "var(--brand-primary)"
+                                  : "var(--wameed-border)",
+                              }}
+                            />
+                            <span
+                              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-black transition-all duration-300"
+                              style={{
+                                backgroundColor: completed
+                                  ? "var(--brand-primary)"
+                                  : "var(--wameed-border)",
+                                color: completed
+                                  ? "var(--brand-on-dark)"
+                                  : "var(--brand-muted)",
+                                outline: current
+                                  ? "2px solid var(--brand-primary)"
+                                  : "none",
+                                outlineOffset: "2px",
+                              }}
+                            >
+                              {step}
+                            </span>
+                            <span
+                              className="w-full min-w-0 whitespace-normal break-words text-center text-[9px] font-bold leading-4 sm:text-xs"
+                              style={{
+                                color: current
+                                  ? "var(--brand-primary)"
+                                  : "var(--brand-muted)",
+                              }}
+                            >
+                              {tr(label)}
+                            </span>
+                          </div>
+                        );
+                      }
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {(editing || wizardStep === 1) && (
+                <>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <label className="text-sm">
+                      {tr("Property")}
+                      <select
+                        required
+                        className="field"
+                        value={form.property_id}
+                        onChange={(e) =>
+                          setForm({
+                            ...form,
+                            property_id: e.target.value,
+                            unit_id: "",
+                          })
+                        }
+                      >
+                        <option value="">{tr("Select property")}</option>
+                        {properties.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="text-sm">
+                      {tr("Unit (optional)")}
+                      <select
+                        className="field"
+                        value={form.unit_id}
+                        onChange={(e) =>
+                          setForm({ ...form, unit_id: e.target.value })
+                        }
+                      >
+                        <option value="">{tr("Whole property")}</option>
+                        {units.map((u) => (
+                          <option key={u.id} value={u.id}>
+                            {u.number}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+
+                  <label className="block text-sm">
+                    {tr("Request title")}
+                    <input
+                      required
+                      minLength={2}
+                      maxLength={150}
+                      className="field"
+                      value={form.title}
+                      onChange={(e) =>
+                        setForm({ ...form, title: e.target.value })
+                      }
+                    />
+                  </label>
+
+                  <label className="block text-sm">
+                    {tr("Description")}
+                    <textarea
+                      className="field"
+                      rows={3}
+                      maxLength={5000}
+                      value={form.description || ""}
+                      onChange={(e) =>
+                        setForm({ ...form, description: e.target.value })
+                      }
+                    />
+                  </label>
+                </>
+              )}
+
+              {(editing || wizardStep === 2) && (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className="text-sm">
+                    {tr("Priority")}
+                    <select
+                      className="field"
+                      value={form.priority}
+                      onChange={(e) =>
+                        setForm({ ...form, priority: e.target.value })
+                      }
+                    >
+                      {Object.entries(priorities).map(([k, v]) => (
+                        <option key={k} value={k}>
+                          {v}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  {editing && (
+                    <label className="text-sm">
+                      {tr("Status")}
+                      <select
+                        className="field"
+                        value={form.status}
+                        onChange={(e) =>
+                          setForm({ ...form, status: e.target.value })
+                        }
+                      >
+                        {Object.entries(states).map(([k, v]) => (
+                          <option key={k} value={k}>
+                            {v}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+
+                  <label className="text-sm">
+                    {tr("Follow-up date")}
+                    <LocalizedInput
+                      className="field"
+                      type="datetime-local"
+                      value={form.due_date}
+                      onChange={(e) =>
+                        setForm({ ...form, due_date: e.target.value })
+                      }
+                    />
+                  </label>
+                </div>
+              )}
+
+              {!editing && wizardStep === 3 && (
+                <section className="maintenance-review rounded-xl border border-[var(--wameed-border)] p-4 text-sm">
+                  <h3 className="mb-3 font-semibold">{tr("Review")}</h3>
+                  <dl className="space-y-2">
+                    <div className="flex justify-between gap-3">
+                      <dt className="muted">{tr("Property")}</dt>
+                      <dd className="text-end">
+                        {properties.find(
+                          (p) => String(p.id) === form.property_id
+                        )?.name || "—"}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-3">
+                      <dt className="muted">{tr("Unit (optional)")}</dt>
+                      <dd className="text-end">
+                        {units.find(
+                          (u) => String(u.id) === form.unit_id
+                        )?.number || tr("Whole property")}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-3">
+                      <dt className="muted">{tr("Request title")}</dt>
+                      <dd className="text-end">{form.title || "—"}</dd>
+                    </div>
+                    <div className="flex justify-between gap-3">
+                      <dt className="muted">{tr("Priority")}</dt>
+                      <dd className="text-end">
+                        {priorities[form.priority] || form.priority}
+                      </dd>
+                    </div>
+                    <div className="flex justify-between gap-3">
+                      <dt className="muted">{tr("Follow-up date")}</dt>
+                      <dd className="text-end">{form.due_date || "—"}</dd>
+                    </div>
+                  </dl>
+                  {form.description && (
+                    <p className="mt-3 border-t border-[var(--wameed-border)] pt-3">
+                      <span className="muted">{tr("Description")}: </span>
+                      {form.description}
+                    </p>
+                  )}
+                </section>
+              )}
+
+              <Notice message={failure} error />
+
+              <p className="muted text-xs">
+                {tr(
+                  "Record the actual maintenance cost in Collections & expenses.",
+                )}
+              </p>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  {!editing && wizardStep > 1 && (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() =>
+                        setWizardStep((step) => Math.max(1, step - 1))
+                      }
+                    >
+                      {tr("Previous")}
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                        resetMaintenanceForm();
+                        setOpen(false);
+                      }}
+                  >
+                    {tr("Cancel")}
+                  </button>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="btn btn-primary"
                 >
-                  {Object.entries(priorities).map(([k, v]) => (
-                    <option key={k} value={k}>
-                      {v}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="text-sm">
-                {" "}
-                {tr("Status")}{" "}
-                <select
-                  className="field"
-                  value={form.status}
-                  onChange={(e) => setForm({ ...form, status: e.target.value })}
-                >
-                  {Object.entries(states).map(([k, v]) => (
-                    <option key={k} value={k}>
-                      {v}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="text-sm">
-                {" "}
-                {tr("Follow-up date")}{" "}
-                <LocalizedInput
-                  className="field"
-                  type="datetime-local"
-                  value={form.due_date}
-                  onChange={(e) =>
-                    setForm({ ...form, due_date: e.target.value })
-                  }
-                />
-              </label>
-            </div>
-            <Notice message={failure} error />
-            <p className="muted text-xs">
-              {" "}
-              {tr(
-                "Record the actual maintenance cost in Collections & expenses.",
-              )}{" "}
-            </p>
-            <button disabled={busy} className="btn btn-primary">
-              {busy ? tr("Saving\u2026") : tr("Save request")}
+                  {busy
+                    ? tr("Saving…")
+                    : !editing && wizardStep < 3
+                      ? tr("Next")
+                      : tr("Save request")}
+                </button>
+              </div>
+            </form>
+        </Modal>
+      )}
+      {permanentConfirm && (
+        <Modal
+          title={tr("Confirm permanent deletion")}
+          onClose={() => !busy && setPermanentConfirm(null)}
+        >
+          <p className="mb-5 text-sm leading-7">
+            {tr('Permanently delete request "')} {permanentConfirm.title}{" "}
+            {tr('" and all its attachments? This action cannot be undone.')}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              className="btn btn-danger"
+              onClick={() => void permanentlyDelete()}
+            >
+              {busy ? tr("Deleting…") : tr("Delete permanently")}
             </button>
-          </form>
+            <button
+              type="button"
+              className="btn"
+              disabled={busy}
+              onClick={() => setPermanentConfirm(null)}
+            >
+              {tr("Cancel")}
+            </button>
+          </div>
         </Modal>
       )}
       {confirm && (
@@ -500,11 +1181,19 @@ export default function Maintenance() {
           </p>
           <button
             disabled={busy}
-            className="btn btn-danger"
+            className="btn record-archive"
             onClick={() => void archive()}
           >
             {" "}
             {tr("Confirm archive")}{" "}
+          </button>
+          <button
+            type="button"
+            className="btn"
+            disabled={busy}
+            onClick={() => setConfirm(null)}
+          >
+            {tr("Cancel")}
           </button>
         </Modal>
       )}

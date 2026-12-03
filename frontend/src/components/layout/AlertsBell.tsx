@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { Link, useLocation } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { Bell, X, RefreshCw, ArrowUpLeft } from "lucide-react";
+import AlertReadAction from "../platform/AlertReadAction";
 import { useLanguage } from "../../contexts/LanguageContext";
 import { platform } from "../../services/platform";
 import { useData, money, day } from "../platform/UI";
@@ -10,6 +11,7 @@ const followUp = new Set([
   "expiring",
   "renewal",
   "maintenance",
+  "meter",
 ]);
 type Alert = {
   id: string;
@@ -19,22 +21,28 @@ type Alert = {
   href: string;
   date: string | null;
   amount: number | null;
+  is_read?: boolean;
 };
 export default function AlertsBell() {
   const { tr, language } = useLanguage();
   const { pathname } = useLocation();
+  const navigate = useNavigate();
   const { data, error, loading, refresh } = useData(platform.followUpAlerts, [
     pathname,
   ]);
   const [open, setOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<"unread" | "read">("unread");
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const panelId = useId();
-  const items: Alert[] = (data?.items || []).filter((a: Alert) =>
-    followUp.has(a.type),
+  const allItems: Alert[] = (data?.items || []).filter(
+    (a: Alert) => followUp.has(a.type),
   );
-  const count = items.length;
+  const unreadItems = allItems.filter((a) => !a.is_read);
+  const readItems = allItems.filter((a) => a.is_read);
+  const items = activeTab === "unread" ? unreadItems : readItems;
+  const count = unreadItems.length;
   const label =
     tr("Follow-up alerts") +
     (count ? ` (${count.toLocaleString(language)})` : "");
@@ -42,6 +50,12 @@ export default function AlertsBell() {
     setOpen(false);
     if (focus) trigger.current?.focus();
   };
+  useEffect(() => {
+    const onAlertsUpdated = () => refresh();
+    window.addEventListener("wameed:alerts-updated", onAlertsUpdated);
+    return () =>
+      window.removeEventListener("wameed:alerts-updated", onAlertsUpdated);
+  }, [refresh]);
   useEffect(() => {
     const onFocus = () => refresh();
     window.addEventListener("focus", onFocus);
@@ -104,11 +118,11 @@ export default function AlertsBell() {
           }
         }}
       >
-        <Bell size={19} aria-hidden="true" />
+        <Bell className="alerts-bell-icon" size={25} strokeWidth={1.6} aria-hidden="true" />
         {count > 0 && (
           <span
             aria-hidden="true"
-            className="alerts-bell-count absolute -end-1 -top-1 flex min-h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-bold"
+            className="alerts-bell-count absolute -end-1 -top-1 flex min-h-5 min-w-5 items-center justify-center rounded-full px-1 text-[10px] font-extrabold"
           >
             {count > 99 ? "99+" : count.toLocaleString(language)}
           </span>
@@ -138,6 +152,24 @@ export default function AlertsBell() {
               <X size={17} />
             </button>
           </header>
+          <div className="grid grid-cols-2 gap-2 border-b border-[var(--wameed-border)] p-3">
+            <button
+              type="button"
+              aria-pressed={activeTab === "unread"}
+              onClick={() => setActiveTab("unread")}
+              className={`rounded-xl px-3 py-2 text-sm font-bold transition ${activeTab === "unread" ? "bg-[var(--brand-soft)] text-[var(--brand-primary)] ring-1 ring-[var(--brand-primary)]" : "muted hover:bg-[var(--brand-soft)]"}`}
+            >
+              {tr("Unread")} ({unreadItems.length.toLocaleString(language)})
+            </button>
+            <button
+              type="button"
+              aria-pressed={activeTab === "read"}
+              onClick={() => setActiveTab("read")}
+              className={`rounded-xl px-3 py-2 text-sm font-bold transition ${activeTab === "read" ? "bg-[var(--brand-soft)] text-[var(--brand-primary)] ring-1 ring-[var(--brand-primary)]" : "muted hover:bg-[var(--brand-soft)]"}`}
+            >
+              {tr("Read")} ({readItems.length.toLocaleString(language)})
+            </button>
+          </div>
           <div
             className="min-h-0 overflow-y-auto overscroll-contain"
             aria-busy={loading}
@@ -158,20 +190,36 @@ export default function AlertsBell() {
               </div>
             ) : items.length === 0 ? (
               <p className="muted p-5 text-sm leading-6">
-                {tr("No alerts need follow-up right now.")}
+                {tr(activeTab === "read" ? "No read notifications" : "No unread notifications")}
               </p>
             ) : (
               <ul className="divide-y divide-[var(--wameed-border)]">
                 {items.slice(0, 5).map((a) => (
-                  <li key={a.id}>
+                  <li key={a.id} className="flex items-start gap-2">
+                    <div className="min-w-0 flex-1">
                     <Link
                       to={a.href}
-                      onClick={() => close()}
-                      className="block space-y-1 p-4 transition-colors hover:bg-emerald-500/5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-600"
+                      onClick={async (event) => {
+                        event.preventDefault();
+                        if (!a.is_read) {
+                          try {
+                            await platform.markAlertRead(a.id);
+                            window.dispatchEvent(new Event("wameed:alerts-updated"));
+                          } catch {
+                            // Keep navigation available if marking read fails.
+                          }
+                        }
+                        close();
+                        navigate(a.href);
+                      }}
+                      className={`block space-y-1 p-4 transition-colors hover:bg-[var(--brand-soft)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--brand-primary)] ${a.is_read ? "opacity-70" : ""}`}
                     >
                       <h3
-                        className={`text-sm font-bold ${a.type === "overdue" ? "text-red-600" : ""}`}
+                        className={`flex items-center gap-2 text-sm font-bold ${a.type === "overdue" ? "text-red-600" : ""}`}
                       >
+                        {!a.is_read && (
+                          <span className="h-2 w-2 shrink-0 rounded-full bg-[var(--brand-primary)]" aria-label={tr("Unread")} />
+                        )}
                         {tr(a.title)}
                       </h3>
                       <p className="muted break-words text-xs leading-5">
@@ -190,6 +238,8 @@ export default function AlertsBell() {
                         </div>
                       )}
                     </Link>
+                    </div>
+                    <AlertReadAction alertId={a.id} isRead={!!a.is_read} />
                   </li>
                 ))}
               </ul>
@@ -198,7 +248,7 @@ export default function AlertsBell() {
           <Link
             to="/alerts"
             onClick={() => close()}
-            className="flex min-h-12 shrink-0 items-center justify-center gap-2 border-t border-[var(--wameed-border)] p-3 text-sm font-bold text-emerald-700 hover:bg-emerald-500/5"
+            className="flex min-h-12 shrink-0 items-center justify-center gap-2 border-t border-[var(--wameed-border)] p-3 text-sm font-bold text-[var(--brand-primary)] hover:bg-[var(--brand-soft)]"
           >
             {tr("View all notifications")}
             <ArrowUpLeft

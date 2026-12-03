@@ -53,6 +53,13 @@ export default function BackupAdministration() {
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [message, setMessage] = useState("");
+  function resetRecoveryPreview() {
+    setPreview(null);
+    setConfirmation("");
+    setAccepted(false);
+    setError("");
+  }
+
   async function refresh() {
     const data = await api.get<Status>("/api/admin/backups");
     setStatus(data);
@@ -96,7 +103,7 @@ export default function BackupAdministration() {
         token: preview.token,
         confirmation,
       });
-      setPreview(null);
+      resetRecoveryPreview();
       setMessage(
         "Customer records restored. A safety backup was saved before recovery.",
       );
@@ -259,7 +266,7 @@ export default function BackupAdministration() {
         <Modal
           title={tr("Confirm customer data recovery")}
           onClose={() => {
-            if (!busy) setPreview(null);
+            if (!busy) resetRecoveryPreview();
           }}
         >
           <div className="space-y-4">
@@ -343,7 +350,7 @@ export default function BackupAdministration() {
               <button
                 className="btn"
                 disabled={busy}
-                onClick={() => setPreview(null)}
+                onClick={resetRecoveryPreview}
               >
                 {tr("Cancel")}
               </button>

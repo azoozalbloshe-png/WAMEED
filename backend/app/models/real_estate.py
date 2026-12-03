@@ -74,7 +74,7 @@ class Property(Base):
     archived_at = Column(DateTime(timezone=True), nullable=True, index=True)
 
     # Relationships
-    tenants = relationship("Tenant", back_populates="property", cascade="all, delete-orphan")
+    tenants = relationship("Tenant", back_populates="property")
     contracts = relationship("Contract", back_populates="property", cascade="all, delete-orphan")
     meters = relationship("Meter", back_populates="property", cascade="all, delete-orphan")
 
@@ -89,9 +89,9 @@ class Tenant(Base):
     phone = Column(String(20), nullable=True)
     email = Column(String(255), nullable=True)
     national_id = Column(String(50), nullable=True)
-    property_id = Column(Integer, ForeignKey("properties.id"), nullable=False)
-    contract_start_date = Column(DateTime(timezone=True), nullable=False)
-    contract_end_date = Column(DateTime(timezone=True), nullable=False)
+    property_id = Column(Integer, ForeignKey("properties.id"), nullable=True)
+    contract_start_date = Column(DateTime(timezone=True), nullable=True)
+    contract_end_date = Column(DateTime(timezone=True), nullable=True)
     monthly_rent = Column(Float, default=0.0)
     deposit_amount = Column(Float, default=0.0)
     status = Column(SQLEnum(ContractStatus), default=ContractStatus.ACTIVE)
